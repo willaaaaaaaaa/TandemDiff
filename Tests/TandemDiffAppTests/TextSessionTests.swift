@@ -144,6 +144,79 @@ final class TextSessionTests: XCTestCase {
         XCTAssertTrue(session.canRefreshComparison)
     }
 
+    func testHunkTransferChangesOnlyTheDestinationDraftUntilSaved() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let left = directory.appendingPathComponent("left.txt"), right = directory.appendingPathComponent("right.txt")
+        let source = Data("start\nsource first\nanchor\nsource second\nsource third\nend".utf8)
+        let original = Data("start\ntarget first\nanchor\ntarget second\nend".utf8)
+        let expected = "start\ntarget first\nanchor\nsource second\nsource third\nend"
+        try source.write(to: left)
+        try original.write(to: right)
+        let session = TextSessionModel(left: left, right: right, writer: FileWriter())
+        try await waitUntil { session.canTransfer }
+        session.go(1)
+        XCTAssertEqual(session.currentNumber, 1)
+
+        let projection = session.pane(.left).projection
+        let transfer = try XCTUnwrap(session.hunkTransfer(at: 3, from: .left, in: projection))
+        session.apply(transfer)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, expected)
+        XCTAssertTrue(session.pane(.right).buffer.isDirty)
+        XCTAssertFalse(session.pane(.left).buffer.isDirty)
+        XCTAssertEqual(try Data(contentsOf: left), source)
+        XCTAssertEqual(try Data(contentsOf: right), original)
+
+        session.history(.right, redo: false)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, String(decoding: original, as: UTF8.self))
+        session.history(.right, redo: true)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, expected)
+        let saved = await session.save(.right)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try Data(contentsOf: left), source)
+        XCTAssertEqual(try Data(contentsOf: right), Data(expected.utf8))
+    }
+
+    func testOneSidedHunkTransfersRespectTheCurrentProjectionAndProtection() async throws {
+        let session = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        let left = "start\nleft only\nanchor\n"
+        let right = "start\nanchor\nright only"
+        XCTAssertTrue(session.edit(.left, raw: NSRange(), replacement: left))
+        XCTAssertTrue(session.edit(.right, raw: NSRange(), replacement: right))
+        try await waitUntil { session.canTransfer }
+
+        let originalProjection = session.pane(.left).projection
+        let stale = try XCTUnwrap(session.hunkTransfer(at: 1, from: .left, in: originalProjection))
+        session.updateSettings { $0.mode = .equal }
+        XCTAssertNil(session.hunkTransfer(at: 1, from: .left, in: session.pane(.left).projection))
+        session.updateSettings { $0.mode = .all }
+        session.updateSettings { $0.rightLocked = true }
+        XCTAssertFalse(session.canApply(stale))
+        let locked = try XCTUnwrap(session.hunkTransfer(at: 1, from: .left, in: session.pane(.left).projection))
+        XCTAssertFalse(session.canApply(locked))
+        session.apply(locked)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, right)
+
+        session.updateSettings { $0.rightLocked = false }
+        let insert = try XCTUnwrap(session.hunkTransfer(at: 1, from: .left, in: session.pane(.left).projection))
+        session.apply(stale)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, right)
+        session.setInheritedProtection(true)
+        XCTAssertFalse(session.canApply(insert))
+        session.apply(insert)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, right)
+        session.setInheritedProtection(false)
+        session.apply(insert)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, "start\nleft only\nanchor\nright only")
+        try await waitUntil { session.canTransfer }
+
+        let gap = try XCTUnwrap(session.hunkTransfer(at: 3, from: .left, in: session.pane(.left).projection))
+        session.apply(gap)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, left)
+        XCTAssertEqual(session.pane(.left).buffer.content.string, left)
+    }
+
     func testAlternateNavigationHonorsVoiceOverFieldEditingAndMarkedText() throws {
         var moves: [Int] = []
         let keys = ComparisonNavigationKeys(disabled: false, previous: { moves.append(-1) }, next: { moves.append(1) })
@@ -343,6 +416,7 @@ final class TextSessionTests: XCTestCase {
         session.apply(from: .left, selected: true)
         XCTAssertEqual(session.pane(.right).buffer.content.string, "same\nold\nsame2\nZ\n")
         try await waitUntil { session.canTransfer }
+        session.focus(.left)
         session.term = "W"
         session.find()
         session.updateSettings { $0.mode = .changes }

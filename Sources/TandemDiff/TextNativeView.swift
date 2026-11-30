@@ -197,6 +197,96 @@ private final class TextLineRuler: NSRulerView {
     }
 }
 
+private final class TextHunkButton: NSButton {
+    let transfer: TextHunkTransfer
+
+    init(transfer: TextHunkTransfer) {
+        self.transfer = transfer
+        super.init(frame: .zero)
+        let symbol = transfer.source == .left ? "arrowshape.right.fill" : "arrowshape.left.fill"
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        imagePosition = .imageOnly
+        setButtonType(.momentaryPushIn)
+        isBordered = false
+        contentTintColor = NSColor(TandemDiffStyle.accent)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func accessibilityPerformPress() -> Bool {
+        isEnabled && sendAction(action, to: target)
+    }
+}
+
+private final class TextHunkGutter: NSView {
+    private let model: TextSessionModel
+    private weak var editor: ComparisonTextView?
+    private var buttons = [Range<Int>: TextHunkButton]()
+
+    override var isFlipped: Bool { true }
+
+    init(model: TextSessionModel, editor: ComparisonTextView) {
+        self.model = model
+        self.editor = editor
+        super.init(frame: .zero)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(TandemDiffStyle.canvas).setFill()
+        dirtyRect.fill()
+    }
+
+    override func layout() {
+        super.layout()
+        var visibleButtons = [Range<Int>: TextHunkButton]()
+        if let editor, let projection = editor.projection, !editor.visibleRect.isEmpty {
+            var visible = editor.visibleRect
+            // Find rows using the text origin even when the editor is scrolled horizontally.
+            visible.origin.x = 0
+            editor.visibleLines(in: visible) { [self] index, row, line in
+                guard row.kind != .equal, let transfer = model.hunkTransfer(at: index, from: editor.side, in: projection),
+                      visibleButtons[transfer.rows] == nil else { return }
+                let button = button(for: transfer)
+                let height: CGFloat = 19
+                let y = convert(NSPoint(x: 0, y: line.midY), from: editor).y - height / 2
+                button.frame = NSRect(x: 0, y: max(0, min(y, bounds.height - height)), width: bounds.width, height: height)
+                visibleButtons[transfer.rows] = button
+            }
+        }
+        for button in buttons.values { button.removeFromSuperview() }
+        buttons = visibleButtons
+    }
+
+    private func button(for transfer: TextHunkTransfer) -> TextHunkButton {
+        let previous = buttons.removeValue(forKey: transfer.rows)
+        let button: TextHunkButton
+        if let previous, previous.transfer == transfer {
+            button = previous
+        } else {
+            previous?.removeFromSuperview()
+            button = TextHunkButton(transfer: transfer)
+            button.target = self
+            button.action = #selector(applyChange)
+            addSubview(button)
+        }
+        let label = model.describeTransfer(transfer)
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.isEnabled = model.canApply(transfer)
+        return button
+    }
+
+    @objc private func applyChange(_ sender: TextHunkButton) {
+        guard sender.superview === self else { return }
+        model.apply(sender.transfer)
+    }
+}
+
 struct TextNativeView: NSViewRepresentable {
     @ObservedObject var model: TextSessionModel
     let side: TextSide
@@ -205,7 +295,7 @@ struct TextNativeView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, side: side) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -253,20 +343,33 @@ struct TextNativeView: NSViewRepresentable {
         ruler.clipsToBounds = true
         ruler.editor = editor; ruler.clientView = editor; ruler.ruleThickness = 53
         scroll.verticalRulerView = ruler; scroll.hasVerticalRuler = true; scroll.rulersVisible = true
-        context.coordinator.attach(editor, scroll: scroll)
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        scroll.documentView?.setAccessibilityLabel(side == .left ? L("Left text editor", "左侧文本编辑器") : L("Right text editor", "右侧文本编辑器"))
-        if scroll.rulersVisible != showLineNumbers { scroll.rulersVisible = showLineNumbers }
-        if let layout = (scroll.documentView as? NSTextView)?.layoutManager, layout.showsInvisibleCharacters != showWhitespace {
-            layout.showsInvisibleCharacters = showWhitespace
+        let gutter = TextHunkGutter(model: model, editor: editor)
+        let view = NSView()
+        for child in [scroll, gutter] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.topAnchor.constraint(equalTo: view.topAnchor),
+                child.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
         }
-        context.coordinator.render()
+        let leftView: NSView = side == .left ? scroll : gutter
+        let rightView: NSView = side == .left ? gutter : scroll
+        NSLayoutConstraint.activate([
+            gutter.widthAnchor.constraint(equalToConstant: 24),
+            leftView.leftAnchor.constraint(equalTo: view.leftAnchor),
+            leftView.rightAnchor.constraint(equalTo: rightView.leftAnchor),
+            rightView.rightAnchor.constraint(equalTo: view.rightAnchor)
+        ])
+        context.coordinator.attach(editor, scroll: scroll, gutter: gutter)
+        return view
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.updateDisplay(lineNumbers: showLineNumbers, whitespace: showWhitespace)
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         coordinator.detach()
     }
 
@@ -275,19 +378,25 @@ struct TextNativeView: NSViewRepresentable {
         let model: TextSessionModel, side: TextSide
         private weak var editor: ComparisonTextView?
         private weak var scroll: NSScrollView?
+        private weak var gutter: TextHunkGutter?
         private var originalComposition: String?
         private var nav = -1
         private var viewportUpdatePending = false
 
         init(model: TextSessionModel, side: TextSide) { self.model = model; self.side = side }
 
-        fileprivate func attach(_ view: ComparisonTextView, scroll: NSScrollView) {
-            editor = view; self.scroll = scroll
+        fileprivate func attach(_ view: ComparisonTextView, scroll: NSScrollView, gutter: TextHunkGutter) {
+            editor = view; self.scroll = scroll; self.gutter = gutter
             view.delegate = self
             view.onFocus = { [weak self] in guard let self else { return }; self.model.focus(self.side) }
             view.onHistory = { [weak self] redo in guard let self else { return }; self.model.history(self.side, redo: redo); self.render() }
             view.onFold = { [weak self] in self?.model.revealFold($0); self?.render() }
             view.onComposition = { [weak self] begins in self?.composition(begins) }
+            model.focusEditor[side] = { [weak self] in
+                guard let self, let editor, let window = editor.window else { return }
+                render()
+                window.makeFirstResponder(editor)
+            }
             model.scrollToY[side] = { [weak self] y in
                 guard let scroll = self?.scroll else { return }
                 let clip = scroll.contentView
@@ -314,11 +423,13 @@ struct TextNativeView: NSViewRepresentable {
             if editor?.ownsComposition == true { model.endComposition(side) }
             model.scrollToY[side] = nil
             model.revealSelection[side] = nil
+            model.focusEditor[side] = nil
         }
 
         @objc private func scrolled() {
             guard let scroll else { return }
             scroll.verticalRulerView?.needsDisplay = true
+            gutter?.needsLayout = true
             if editor?.rendering == false { model.syncedScroll(side, y: scroll.contentView.bounds.minY) }
             scheduleViewportUpdate()
         }
@@ -348,7 +459,17 @@ struct TextNativeView: NSViewRepresentable {
             }
         }
 
+        func updateDisplay(lineNumbers: Bool, whitespace: Bool) {
+            editor?.setAccessibilityLabel(side == .left ? L("Left text editor", "左侧文本编辑器") : L("Right text editor", "右侧文本编辑器"))
+            if let scroll, scroll.rulersVisible != lineNumbers { scroll.rulersVisible = lineNumbers }
+            if let layout = editor?.layoutManager, layout.showsInvisibleCharacters != whitespace {
+                layout.showsInvisibleCharacters = whitespace
+            }
+            render()
+        }
+
         func render() {
+            gutter?.needsLayout = true
             guard let editor, !editor.ownsComposition, !editor.hasMarkedText(), model.composing.isEmpty else { return }
             let p = model.pane(side), projection = p.projection
             editor.isEditable = model.editable(side)

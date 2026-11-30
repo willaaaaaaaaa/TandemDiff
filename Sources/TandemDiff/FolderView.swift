@@ -163,12 +163,27 @@ struct FolderView: View {
     }
 
     @ViewBuilder private var itemCommands: some View {
-        ComparisonToolMenu(title: L("Copy", "复制"), symbol: "arrow.left.arrow.right.square", ink: TandemDiffStyle.accent, help: L("Preview a directional copy", "预览向左或向右复制")) {
-            Button { session.prepare(.right) } label: { Label(CopyDirection.right.label, systemImage: "arrowshape.right.fill") }
-                .disabled(!session.canPreview(.right))
-            Button { session.prepare(.left) } label: { Label(CopyDirection.left.label, systemImage: "arrowshape.left.fill") }
-                .disabled(!session.canPreview(.left))
-        }.disabled(!session.canPreview(ids: session.selection))
+        let direction = session.suggestedCopyDirection
+        HStack(spacing: 0) {
+            ComparisonToolButton(L("Copy", "复制"), direction.symbol, ink: TandemDiffStyle.accent, help: direction.label) {
+                session.prepare(direction)
+            }
+            .accessibilityLabel(direction.label)
+            .disabled(!session.canPreview(direction))
+            Menu {
+                ForEach([CopyDirection.right, .left], id: \.self) { choice in
+                    Button { session.prepare(choice) } label: { Label(choice.label, systemImage: choice.symbol) }
+                        .disabled(!session.canPreview(choice))
+                }
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    .frame(width: 14, height: 34).contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel(L("Copy direction", "复制方向"))
+            .help(L("Choose a copy direction", "选择复制方向"))
+            .disabled(!session.canPreview(ids: session.selection))
+        }
         let allFolders = session.selectedDirectories.isEmpty
         ComparisonToolButton(L("Expand", "展开"), "arrow.up.left.and.arrow.down.right", ink: TextCommandInk.secondary, help: allFolders ? L("Expand all folders", "展开全部文件夹") : L("Expand selected folders", "展开所选文件夹")) {
             session.setDirectoriesExpanded(true, all: allFolders)
@@ -341,7 +356,7 @@ struct FolderView: View {
                 session.openSelected()
                 return .handled
             }
-            .accessibilityLabel(L("Paired folder entries", "配对的目录条目"))
+            .accessibilityLabel(session.hasPairedRoots ? L("Paired folder entries", "配对的目录条目") : L("Folder entries", "目录条目"))
             .onChange(of: session.selection, initial: true) { _, ids in
                 if ids.count == 1, let id = ids.first { proxy.scrollTo(id) }
             }
@@ -357,16 +372,16 @@ struct FolderView: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if session.left == nil || session.right == nil {
+        if !session.hasRoots {
             ContentUnavailableView {
-                Label { Text(L("Choose two folders", "选择两个文件夹")) } icon: {
+                Label { Text(L("Choose a folder", "选择文件夹")) } icon: {
                     SessionArtwork(tool: .folderCompare).frame(width: 64, height: 54)
                 }
             } description: {
                 Text(L("Browse, enter a path, or drop a folder into either field.", "浏览、输入路径，或将文件夹拖到对应输入框。"))
             }
         } else if session.scanning {
-            ProgressView(L("Comparing folders…", "正在比较文件夹…"))
+            ProgressView(session.hasPairedRoots ? L("Comparing folders…", "正在比较文件夹…") : L("Reading folder…", "正在读取文件夹…"))
         } else {
             ContentUnavailableView(L("No visible items", "没有可见项目"), systemImage: "list.bullet")
         }
@@ -452,9 +467,11 @@ struct FolderView: View {
                     .help(L("Previous results remain visible while the new scan runs.", "扫描期间会暂时保留上一次结果。"))
             }
             Text(L("\(session.rows.count) visible", "可见 \(session.rows.count) 项"))
-            Text(L("\(differences) differences", "\(differences) 处差异"))
-            Text(L("\(counts[.identical, default: 0]) identical", "\(counts[.identical, default: 0]) 项相同"))
-                .help(L("Text files are compared by their original bytes.", "按原始字节比较文本文件。"))
+            if session.hasPairedRoots {
+                Text(L("\(differences) differences", "\(differences) 处差异"))
+                Text(L("\(counts[.identical, default: 0]) identical", "\(counts[.identical, default: 0]) 项相同"))
+                    .help(L("Text files are compared by their original bytes.", "按原始字节比较文本文件。"))
+            }
             Button(L("\(skipped) unexamined", "\(skipped) 项未检查")) {
                 session.filter = .skipped
             }

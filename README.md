@@ -10,21 +10,21 @@ Drop two folders or two text files onto Home, then confirm which one goes on the
 
 ## Find what changed in a folder
 
-The folder view lines up matching paths. In this example, `drafts.md` exists only in the baseline, `coast-path.md` is new in the release, and the two copies of `site.toml` differ. For eligible text files, TandemDiff compares the bytes on disk, even when the size and modification time match.
+Enter a folder on either side to browse it, expand subfolders, and open text files. Add the second folder to compare matching paths. In this example, `drafts.md` exists only in the baseline, `coast-path.md` is new in the release, and the two copies of `site.toml` differ. For eligible text files, TandemDiff compares the bytes on disk, even when the size and modification time match.
 
 ![Baseline and Release folders side by side, with identical, different, left-only, and right-only entries](docs/screenshots/folders.png)
 
 Click an item on one side, then Command-click an item on the other. The items can have different names or appear on different rows. For two text files, press Return, click **Open**, or choose **Compare Selected Files** from the right-click menu. You can open the pair while the folder scan continues. For two folders, choose **Set as Base Folders on Both Sides** from the right-click menu after the scan completes.
 
-Open **Name Filters** to set file and folder rules separately. Enter `build` under **Exclude folders** to hide build directories, or `*.log` under **Exclude files** to hide log files. Enter one pattern per line, then choose **Apply**. To copy whole files, select the rows and choose a direction. The preview lists the destinations and any files TandemDiff will skip before you confirm.
+Open **Name Filters** to set file and folder rules separately. Enter `build` under **Exclude folders** to hide build directories, or `*.log` under **Exclude files** to hide log files. Enter one pattern per line, then choose **Apply**. To copy whole files, select the rows, move the pointer over the source side, then click the **Copy** arrow. The adjacent menu also lets you choose a direction. The preview lists the destinations and any files TandemDiff will skip before you confirm.
 
 ## Keep one text change at a time
 
-Open a changed file directly from the folder view. In the example below, the theme changes from `paper` to `linen`. The overview at the left marks the other changes, and the detail at the bottom shows exactly which characters differ.
+Open a changed file directly from the folder view. In the example below, the theme changes from `paper` to `linen`. The overview on the left marks the changes. Select a changed line to see its character differences at the bottom.
 
-![Two versions of site.toml with inline highlights, an added setting, and a detail view of the theme change](docs/screenshots/files.png)
+![Two versions of site.toml with inline highlights, an added setting, and arrows for copying each difference](docs/screenshots/files.png)
 
-Apply a change to either pane or edit the text directly. You can undo the edit and save each file independently. By default, **Esc** takes you back to the selected folder row. To compare snippets, open a blank **Text Compare** session and paste into both panes.
+Click the arrow beside a difference to copy that block into the opposite pane. An arrow beside an empty block removes the corresponding lines from the other pane. You can undo the change or edit the text directly. Press Command-S to save the pane you just changed, or use the Save button beside either file path. By default, **Esc** takes you back to the selected folder row. To compare snippets, open a blank **Text Compare** session and paste into both panes.
 
 ## Build from source
 

@@ -43,6 +43,40 @@ final class FolderTests: XCTestCase {
         return try XCTUnwrap(lookup(rows), path, file: file, line: line)
     }
 
+    func testSingleRootScansOnlyTheSelectedSideWithNormalNameAndAccessRules() throws {
+        let path = "nested/note.txt"
+        let excluded = "nested/hidden.tmp"
+        let rules = NameRules(quickExpression: "-*.tmp")
+        for directory in [left!, right!] {
+            try put(Data("text".utf8), at: path, in: directory)
+            try put(Data("hidden".utf8), at: excluded, in: directory)
+            try FileManager.default.createSymbolicLink(atPath: directory.appendingPathComponent("link").path, withDestinationPath: "nested")
+        }
+
+        let onlyLeft = try FolderScanner.scan(left: left, right: nil, rules: rules)
+        let leftFile = try row(path, in: onlyLeft)
+        XCTAssertEqual(leftFile.state, .leftOnly)
+        XCTAssertEqual(leftFile.left?.path, left.appendingPathComponent(path).path)
+        XCTAssertNotNil(leftFile.leftText)
+        XCTAssertNil(leftFile.right)
+        XCTAssertNil(leftFile.rightVersion)
+        XCTAssertEqual(try row(excluded, in: onlyLeft).state, .excluded)
+        let link = try row("link", in: onlyLeft)
+        XCTAssertNil(link.leftText)
+        XCTAssertTrue(link.children.isEmpty)
+
+        let onlyRight = try FolderScanner.scan(left: nil, right: right, rules: rules, showExcluded: true)
+        let rightFile = try row(path, in: onlyRight)
+        XCTAssertEqual(rightFile.state, .rightOnly)
+        XCTAssertEqual(rightFile.right?.path, right.appendingPathComponent(path).path)
+        XCTAssertNotNil(rightFile.rightText)
+        XCTAssertNil(rightFile.left)
+        XCTAssertNil(rightFile.leftVersion)
+        let revealed = try row(excluded, in: onlyRight)
+        XCTAssertEqual(revealed.state, .excluded)
+        XCTAssertNotNil(revealed.rightText)
+    }
+
     func testA01LastByteAndIndependentModificationTimes() throws {
         var data = Data(repeating: 65, count: 196_629)
         for dir in [left!, right!] {

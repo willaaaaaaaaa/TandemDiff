@@ -22,13 +22,6 @@ struct TextSessionView: View {
                 TextDifferenceMap(model: model)
                 editor(.left)
                 Divider()
-                VStack(spacing: 9) {
-                    Spacer()
-                    transfer(.left, symbol: "arrowshape.right.fill")
-                    transfer(.right, symbol: "arrowshape.left.fill")
-                    Spacer()
-                }.frame(width: 34).background(TandemDiffStyle.canvas)
-                Divider()
                 editor(.right)
             }
             if showDetails { Divider(); detail }
@@ -189,14 +182,6 @@ struct TextSessionView: View {
             Button(L("All", "全部替换")) { model.find(all: true) }
             Button { model.showFind = false } label: { Image(systemName: "xmark") }.accessibilityLabel(L("Close find", "关闭查找"))
         }.textFieldStyle(.roundedBorder).controlSize(.small).padding(.horizontal, 14).padding(.vertical, 6)
-    }
-
-    private func transfer(_ from: TextSide, symbol: String) -> some View {
-        let name = model.describeTransfer(from)
-        return Button { model.apply(from: from) } label: {
-            TextCommandIcon(symbol: symbol, ink: TandemDiffStyle.accent).frame(width: 19, height: 23)
-        }.buttonStyle(.borderless).help(name + (from == .left ? " (⌘⌥→)" : " (⌘⌥←)")).accessibilityLabel(name)
-            .disabled(!model.canApplyChange(from: from))
     }
 
     private func editor(_ side: TextSide) -> some View {

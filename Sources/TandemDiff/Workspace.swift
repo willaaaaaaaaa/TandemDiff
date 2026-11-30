@@ -505,7 +505,7 @@ final class Workspace: ObservableObject {
         activateNewTab(tab)
         if let restoring { folder.restore(restoring) }
         library.recordFolders([left, right].compactMap { $0 })
-        if left != nil && right != nil { folder.refresh() }
+        if folder.hasRoots { folder.refresh() }
         remember(id)
     }
 
@@ -546,7 +546,7 @@ final class Workspace: ObservableObject {
         let boundRoots = [folder?.left, folder?.right].compactMap { $0 }.map(SavedPath.init)
         registry.register(model, id: id) {
             guard let folder, !relativePaths.isEmpty else { return true }
-            guard boundRoots.count == 2, boundRoots.allSatisfy({ (try? $0.resolve()) != nil }) else { return false }
+            guard !boundRoots.isEmpty, boundRoots.allSatisfy({ (try? $0.resolve()) != nil }) else { return false }
             return relativePaths.allSatisfy(folder.rules.admitsTextPath) && !folder.writeProtected
         }
         let tab = Tab(id: id, payload: .text(model), name: restoring?.name, parent: parent, inheritedGuard: inheritedGuard, noFolderWrite: excluded, definitionID: restoring?.name == nil ? nil : restoring?.id, revision: restoring?.revision)
@@ -569,9 +569,8 @@ final class Workspace: ObservableObject {
 
     private func openChild(left leftEntry: FolderEntry, right rightEntry: FolderEntry, of folder: FolderSession, id: UUID,
                            initialVersions: [TextSide: FileVersion] = [:]) {
-        guard let left = folder.left, let right = folder.right else { return }
-        let leftURL = leftEntry.left ?? LocalAccess.appending(leftEntry.path, to: left)
-        let rightURL = rightEntry.right ?? LocalAccess.appending(rightEntry.path, to: right)
+        let leftURL = leftEntry.left ?? folder.left.map { LocalAccess.appending(leftEntry.path, to: $0) }
+        let rightURL = rightEntry.right ?? folder.right.map { LocalAccess.appending(rightEntry.path, to: $0) }
         let excluded = leftEntry.state == .excluded || rightEntry.state == .excluded
         if let match = tabs.first(where: {
             guard $0.parent == id, $0.noFolderWrite == excluded, case .text(let text) = $0.payload else { return false }
@@ -579,9 +578,14 @@ final class Workspace: ObservableObject {
         }) {
             active = match.id
         } else {
-            makeText(left: leftURL, right: rightURL, leftMissing: leftEntry.left == nil, rightMissing: rightEntry.right == nil,
+            var versions = initialVersions
+            if !folder.hasPairedRoots {
+                versions[.left] = leftEntry.leftVersion
+                versions[.right] = rightEntry.rightVersion
+            }
+            makeText(left: leftURL, right: rightURL, leftMissing: leftURL != nil && leftEntry.left == nil, rightMissing: rightURL != nil && rightEntry.right == nil,
                      parent: id, folder: folder, relativePaths: [leftEntry.path, rightEntry.path], excluded: excluded,
-                     initialVersions: initialVersions)
+                     initialVersions: versions)
         }
     }
 
@@ -745,7 +749,7 @@ final class Workspace: ObservableObject {
 
     private func navigationReady(_ tab: Tab) -> Bool {
         switch tab.payload {
-        case .folders(let folder): folder.left != nil && folder.right != nil
+        case .folders(let folder): folder.hasPairedRoots
         case .text(let editor): editor.leftURL != nil || editor.rightURL != nil
         }
     }

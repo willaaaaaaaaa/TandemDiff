@@ -14,6 +14,16 @@ struct TextSessionSettings: Codable, Equatable {
     var inheritedGuard = false
 }
 
+struct TextHunkTransfer: Equatable {
+    let source: TextSide
+    let rows: Range<Int>
+    fileprivate let projection: TextProjection
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source && lhs.rows == rhs.rows && lhs.projection === rhs.projection
+    }
+}
+
 @MainActor
 final class TextPane {
     var url: URL?
@@ -122,6 +132,7 @@ final class TextSessionModel: ObservableObject {
     private var scrollSync = false
     var scrollToY = [TextSide: (CGFloat) -> Void]()
     var revealSelection = [TextSide: (NSRange) -> Void]()
+    var focusEditor = [TextSide: () -> Void]()
     var leftURL: URL? { pane(.left).url }
     var rightURL: URL? { pane(.right).url }
     var leftRoot: URL? { get { pane(.left).root } set { pane(.left).root = newValue } }
@@ -213,14 +224,54 @@ final class TextSessionModel: ObservableObject {
     }
     var canTransfer: Bool { alignment != nil && composing.isEmpty && !aligning && !panes.contains { $0.busy || $0.error != nil } }
     func describeTransfer(_ from: TextSide) -> String {
-        let label = L("Apply change to ", "应用差异到") + label(from.other)
-        guard let map = alignment, let change = currentHunk else { return label }
-        let interval = map.interval(change, side: from.other)
-        let range = interval.isEmpty ? L("insert before line \(interval.lowerBound + 1)", "插入至第 \(interval.lowerBound + 1) 行前") : L("lines \(interval.lowerBound + 1)–\(interval.upperBound)", "第 \(interval.lowerBound + 1)–\(interval.upperBound) 行")
-        return label + " · " + range
+        let title = L("Apply change to ", "应用差异到") + label(from.other)
+        guard let map = alignment, let change = currentHunk else { return title }
+        return title + " · " + describeInterval(map.interval(change, side: from.other))
     }
-    var currentHunk: Range<Int>? { hunks.first { $0.contains(activeRow) } }
-    var currentNumber: Int? { hunks.firstIndex { $0.contains(activeRow) }.map { $0 + 1 } }
+
+    func describeTransfer(_ transfer: TextHunkTransfer) -> String {
+        let target = label(transfer.source.other)
+        let copy = L("Copy change to \(target)", "复制差异到\(target)")
+        guard let map = alignment, transfer.projection === pane(transfer.source).projection else { return copy }
+        let targetLines = describeInterval(map.interval(transfer.rows, side: transfer.source.other))
+        if map.interval(transfer.rows, side: transfer.source).isEmpty {
+            return L("Remove change from \(target)", "从\(target)移除差异") + " · " + targetLines
+        }
+        return copy + " · " + targetLines
+    }
+
+    private func describeInterval(_ interval: Range<Int>) -> String {
+        if interval.isEmpty { return L("insert before line \(interval.lowerBound + 1)", "插入至第 \(interval.lowerBound + 1) 行前") }
+        if interval.count == 1 { return L("line \(interval.upperBound)", "第 \(interval.upperBound) 行") }
+        return L("lines \(interval.lowerBound + 1)–\(interval.upperBound)", "第 \(interval.lowerBound + 1)–\(interval.upperBound) 行")
+    }
+
+    var currentHunk: Range<Int>? { hunkIndex(containing: activeRow).map { hunks[$0] } }
+    var currentNumber: Int? { hunkIndex(containing: activeRow).map { $0 + 1 } }
+
+    func hunkTransfer(at displayedRow: Int, from source: TextSide, in projection: TextProjection) -> TextHunkTransfer? {
+        guard projection === pane(source).projection, projection.rows.indices.contains(displayedRow),
+              let row = projection.rows[displayedRow].aligned, let index = hunkIndex(containing: row) else { return nil }
+        return TextHunkTransfer(source: source, rows: hunks[index], projection: projection)
+    }
+
+    func canApply(_ transfer: TextHunkTransfer) -> Bool {
+        transfer.projection === pane(transfer.source).projection && canTransfer && editable(transfer.source.other)
+    }
+
+    private func hunkIndex(containing row: Int) -> Int? {
+        let index = hunkIndex(atOrAfter: row)
+        return hunks.indices.contains(index) && hunks[index].contains(row) ? index : nil
+    }
+
+    private func hunkIndex(atOrAfter row: Int) -> Int {
+        var low = 0, high = hunks.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if hunks[mid].upperBound <= row { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
 
     func restore(_ value: TextSessionSettings) {
         var value = value
@@ -302,7 +353,10 @@ final class TextSessionModel: ObservableObject {
         objectWillChange.send()
     }
 
-    func focus(_ side: TextSide) { if side != focused { focused = side } }
+    func focus(_ side: TextSide, moveKeyboardFocus: Bool = false) {
+        if side != focused { focused = side }
+        if moveKeyboardFocus { focusEditor[side]?() }
+    }
     func select(_ side: TextSide, display: NSRange, multiple: Bool, updateFocus: Bool) {
         guard updateFocus, composing.isEmpty else { return }
         focus(side)
@@ -341,11 +395,7 @@ final class TextSessionModel: ObservableObject {
 
     func goToMapRow(_ row: Int) {
         guard !hunks.isEmpty else { return }
-        var low = 0, high = hunks.count
-        while low < high {
-            let mid = (low + high) / 2
-            if hunks[mid].upperBound <= row { low = mid + 1 } else { high = mid }
-        }
+        let low = hunkIndex(atOrAfter: row)
         if low == hunks.count { go(hunks[low - 1].lowerBound); return }
         let next = hunks[low]
         if next.contains(row) { go(row); return }
@@ -426,13 +476,23 @@ final class TextSessionModel: ObservableObject {
             if let first = ids.first, let last = ids.last { scope = first..<(last + 1) }
         }
         guard let scope else { return }
+        apply(from: side, scope: scope, in: map)
+    }
+
+    func apply(_ transfer: TextHunkTransfer) {
+        guard canApply(transfer), let map = alignment else { return }
+        apply(from: transfer.source, scope: transfer.rows, in: map)
+    }
+
+    private func apply(from side: TextSide, scope: Range<Int>, in map: TandemDiffCore.TextAlignment) {
         let src = map.interval(scope, side: side), dest = map.interval(scope, side: side.other)
         let target = pane(side.other)
         do {
             let offset = target.buffer.content.offset(atLine: dest.lowerBound)
-            try target.buffer.splice(dest, from: p.buffer.content.lines[src])
+            try target.buffer.splice(dest, from: pane(side).buffer.content.lines[src])
             target.selection = NSRange(location: offset, length: 0)
             edited(side.other)
+            focus(side.other, moveKeyboardFocus: true)
             let target = paneLabel(side.other)
             statusMessage = .init("Applied to " + target.english + " · Unsaved", "已应用到" + target.simplifiedChinese + " · 未保存")
         } catch { statusMessage = error.comparisonDiagnostic }
@@ -443,7 +503,7 @@ final class TextSessionModel: ObservableObject {
         guard canTransfer, editable(side.other), !p.multipleSelection, !target.multipleSelection,
               let source = p.selection, source.length > 0, let destination = target.selection else { return }
         let str = (p.buffer.content.string as NSString).substring(with: source)
-        _ = edit(side.other, raw: destination, replacement: str)
+        if edit(side.other, raw: destination, replacement: str) { focus(side.other, moveKeyboardFocus: true) }
     }
 
     func find(backwards: Bool = false, replace: Bool = false, all: Bool = false) {
