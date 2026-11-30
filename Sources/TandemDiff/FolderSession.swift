@@ -1017,8 +1017,8 @@ final class FolderSession: ObservableObject {
                 let failed = preview.filter { $0.action == .failed || $0.action == .blocked }.count
                 log(copyDirection.diagnostic.appending(.init("\(changed.count) copied, \(failed) failed or blocked", "已复制 \(changed.count) 项，失败或受阻 \(failed) 项"), separator: " · "))
                 previewIsResult = true
-                copying = false
                 for url in changed { registry.diskChanged(url) }
+                copying = false
                 refresh()
             }
             for index in preview.indices where preview[index].action.executable {

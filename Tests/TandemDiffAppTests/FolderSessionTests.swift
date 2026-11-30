@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 @testable import TandemDiff
@@ -872,6 +873,39 @@ final class FolderSessionTests: XCTestCase {
                 session.invalidatePreview()
             }
             await session.close()
+        }
+    }
+
+    func testCopyOfSeveralFilesStartsOneComparison() async throws {
+        try await fixture { temp, left, right in
+            let contents = ["one.txt": "left one", "two.txt": "left two", "three.txt": "left three"]
+            for (name, text) in contents {
+                try write(text, to: name, in: left)
+                try write("right " + name, to: name, in: right)
+            }
+            let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: temp.appendingPathComponent("sessions.json")))
+            workspace.makeFolders(left: left, right: right, observesFileChanges: false)
+            guard case .folders(let folder)? = workspace.current?.payload else { return XCTFail("Missing folder comparison") }
+            // WorkspaceWindow forwards registry changes to folder tabs; no test builds that view.
+            let subscription = workspace.registry.changes().sink { event in
+                guard let url = event.object as? URL else { return }
+                folder.diskChanged(url)
+            }
+            defer { subscription.cancel() }
+            try await waitUntil { folder.complete && !folder.scanning }
+            folder.selection = Set(contents.keys.map { Data($0.utf8) })
+            folder.prepare(.right)
+            try await waitUntil { folder.showPreview }
+            let before = folder.activity.count
+            folder.executeCopy()
+            try await waitUntil { folder.previewIsResult && !folder.copying && folder.complete && !folder.scanning }
+            for (name, text) in contents {
+                XCTAssertEqual(try Data(contentsOf: right.appendingPathComponent(name)), Data(text.utf8))
+            }
+            let gained = folder.activity.dropFirst(before)
+            XCTAssertEqual(gained.filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+            XCTAssertEqual(gained.filter { $0.diagnostic.english == "Comparison complete" }.count, 1)
+            await folder.close()
         }
     }
 
