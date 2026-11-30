@@ -886,12 +886,8 @@ final class FolderSessionTests: XCTestCase {
             let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: temp.appendingPathComponent("sessions.json")))
             workspace.makeFolders(left: left, right: right, observesFileChanges: false)
             guard case .folders(let folder)? = workspace.current?.payload else { return XCTFail("Missing folder comparison") }
-            // WorkspaceWindow forwards registry changes to folder tabs; no test builds that view.
-            let subscription = workspace.registry.changes().sink { event in
-                guard let url = event.object as? URL else { return }
-                folder.diskChanged(url)
-            }
-            defer { subscription.cancel() }
+            let forwarding = viewForwarding(ofDiskChangesFrom: workspace, to: folder)
+            defer { forwarding.cancel() }
             try await waitUntil { folder.complete && !folder.scanning }
             folder.selection = Set(contents.keys.map { Data($0.utf8) })
             folder.prepare(.right)
@@ -905,6 +901,151 @@ final class FolderSessionTests: XCTestCase {
             let gained = folder.activity.dropFirst(before)
             XCTAssertEqual(gained.filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
             XCTAssertEqual(gained.filter { $0.diagnostic.english == "Comparison complete" }.count, 1)
+            await folder.close()
+        }
+    }
+
+    private func viewForwarding(ofDiskChangesFrom workspace: Workspace, to folder: FolderSession) -> AnyCancellable {
+        workspace.registry.changes().sink { event in
+            guard let url = event.object as? URL else { return }
+            folder.diskChanged(url)
+        }
+    }
+
+    private func watcherEvent(for url: URL, isOwn: Bool = true, needsFullScan: Bool = false) throws -> FolderEvent {
+        FolderEvent(path: try LocalAccess.canonicalURL(url).path, isOwn: isOwn, needsFullScan: needsFullScan)
+    }
+
+    private func settledFolder(_ left: URL, _ right: URL) async throws -> (folder: FolderSession, file: URL) {
+        try write("one", to: "a.txt", in: left)
+        try write("two", to: "a.txt", in: right)
+        let folder = FolderSession(left: left, right: right, registry: EditRegistry(), observesFileChanges: false)
+        let file = left.appendingPathComponent("a.txt")
+        folder.refresh()
+        try await waitUntil { folder.complete && !folder.scanning }
+        try write("edited", to: "a.txt", in: left)
+        folder.diskChanged(file)
+        try await waitUntil { folder.complete && !folder.scanning }
+        return (folder, file)
+    }
+
+    func testWatcherIgnoresTheEventsRaisedByTheAppsOwnSave() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            let before = folder.activity.count
+            let staging = try watcherEvent(for: left.appendingPathComponent(".tandemdiff-\(UUID().uuidString)"))
+            let own = try watcherEvent(for: file)
+            folder.watcherChanged([staging, own, own])
+            XCTAssertEqual(folder.activity.count, before)
+            XCTAssertTrue(folder.complete)
+        }
+    }
+
+    func testWatcherRefreshesForAChangeFromAnotherProcess() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            let before = folder.activity.count
+            folder.watcherChanged([try watcherEvent(for: file, isOwn: false)])
+            XCTAssertEqual(folder.activity.dropFirst(before).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+            try await waitUntil { folder.complete && !folder.scanning }
+
+            let rescan = folder.activity.count
+            folder.watcherChanged([try watcherEvent(for: file, needsFullScan: true)])
+            XCTAssertEqual(folder.activity.dropFirst(rescan).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+            try await waitUntil { folder.complete && !folder.scanning }
+        }
+    }
+
+    func testWatcherRefreshesWhenAnOwnEventPathChangedAfterTheScan() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            let before = folder.activity.count
+            try write("external", to: "a.txt", in: left)
+            folder.watcherChanged([try watcherEvent(for: file)])
+            XCTAssertEqual(folder.activity.dropFirst(before).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+        }
+    }
+
+    func testWatcherRefreshesWhenAScannedFileIsGone() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            let before = folder.activity.count
+            try FileManager.default.removeItem(at: file)
+            folder.watcherChanged([try watcherEvent(for: file)])
+            XCTAssertEqual(folder.activity.dropFirst(before).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+        }
+    }
+
+    func testWatcherDefersAnOwnEventThatArrivesDuringAScan() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            let before = folder.activity.count
+            folder.refresh()
+            XCTAssertTrue(folder.scanning)
+            folder.watcherChanged([try watcherEvent(for: file)])
+            try await waitUntil { folder.complete && !folder.scanning }
+            XCTAssertEqual(folder.activity.dropFirst(before).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+        }
+    }
+
+    func testWatcherRefreshesAfterAScanForAnOwnEventItCannotConfirm() async throws {
+        try await fixture { _, left, right in
+            let folder = FolderSession(left: left, right: right, registry: EditRegistry(), observesFileChanges: false)
+            folder.applyRules(NameRules(quickExpression: "-secret/"))
+            try write("hidden", to: "secret/note.txt", in: left)
+            folder.refresh()
+            try await waitUntil { folder.complete && !folder.scanning }
+            let before = folder.activity.count
+            folder.refresh()
+            XCTAssertTrue(folder.scanning)
+            folder.watcherChanged([try watcherEvent(for: left.appendingPathComponent("secret/note.txt"))])
+            try await waitUntil { folder.complete && !folder.scanning }
+            XCTAssertEqual(folder.activity.dropFirst(before).filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 2)
+        }
+    }
+
+    func testFileWatcherIgnoresTheAppsOwnWriteAndRefreshesForAnotherProcess() async throws {
+        try await fixture { _, left, right in
+            try write("one", to: "a.txt", in: left)
+            try write("two", to: "a.txt", in: right)
+            let folder = FolderSession(left: left, right: right, registry: EditRegistry())
+            let file = left.appendingPathComponent("a.txt")
+            let startupWindow: Duration = .milliseconds(1500)
+            let echoWindow: Duration = .milliseconds(2000)
+            folder.refresh()
+            try await waitUntil { folder.complete && !folder.scanning }
+            try await Task.sleep(for: startupWindow)
+            try await waitUntil { folder.complete && !folder.scanning }
+            let before = folder.activity.count
+            try write("edited", to: "a.txt", in: left)
+            folder.diskChanged(file)
+            try await waitUntil { folder.activity.dropFirst(before).contains { $0.diagnostic.english == "Comparison complete" } }
+            try await Task.sleep(for: echoWindow)
+            let gained = folder.activity.dropFirst(before).map { $0.diagnostic.english.hasPrefix("Comparing") ? "Comparing" : $0.diagnostic.english }
+            XCTAssertEqual(gained, ["Comparing", "Comparison complete"])
+
+            let external = folder.activity.count
+            let process = Process()
+            process.executableURL = URL(filePath: "/bin/sh")
+            process.arguments = ["-c", "echo external > '\(file.path)'"]
+            try process.run()
+            process.waitUntilExit()
+            try await waitUntil { folder.activity.dropFirst(external).contains { $0.diagnostic.english == "Comparison complete" } }
+            try await Task.sleep(for: echoWindow)
+            let afterExternal = folder.activity.dropFirst(external).map { $0.diagnostic.english.hasPrefix("Comparing") ? "Comparing" : $0.diagnostic.english }
+            XCTAssertEqual(afterExternal, ["Comparing", "Comparison complete"])
+
+            let copy = folder.activity.count
+            folder.selection = [Data("a.txt".utf8)]
+            folder.prepare(.right)
+            try await waitUntil { folder.showPreview }
+            folder.executeCopy()
+            try await waitUntil { folder.previewIsResult && !folder.copying && folder.complete && !folder.scanning }
+            try await Task.sleep(for: echoWindow)
+            let afterCopy = folder.activity.dropFirst(copy).map { $0.diagnostic.english.hasPrefix("Comparing") ? "Comparing" : $0.diagnostic.english }
+            XCTAssertEqual(afterCopy.filter { $0.contains("copied") }.count, 1)
+            XCTAssertEqual(afterCopy.filter { $0 == "Comparing" || $0 == "Comparison complete" }, ["Comparing", "Comparison complete"])
+            XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: right.appendingPathComponent("a.txt")))
             await folder.close()
         }
     }
