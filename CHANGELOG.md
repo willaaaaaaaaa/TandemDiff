@@ -18,6 +18,7 @@
 - Save edited files even when macOS assigns a different provenance attribute to their replacements.
 - Save the destination of a text transfer with Command-S immediately after applying the change.
 - Open two text files selected with Command-click while Folder Compare scans the remaining items.
+- In Folder Compare, name the source and destination folders once in the copy preview and show each row as a path relative to those roots.
 
 ## 0.1.0 (2026-11-22)
 
