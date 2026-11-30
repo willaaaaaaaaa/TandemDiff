@@ -29,6 +29,91 @@ final class FolderSessionTests: XCTestCase {
         try Data(text.utf8).write(to: file)
     }
 
+    func testEnteringEitherFolderPathBrowsesAndOpensTextBeforeChoosingTheOtherSide() async throws {
+        try await fixture { temp, left, right in
+            for side in TextSide.allCases {
+                let onLeft = side == .left
+                let directory = onLeft ? left : right
+                let other = onLeft ? right : left
+                let path = "nested/\(directory.lastPathComponent).txt"
+                let file = directory.appendingPathComponent(path)
+                let missing = other.appendingPathComponent(path)
+                try write("before", to: path, in: directory)
+                let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: temp.appendingPathComponent("sessions.json")))
+                workspace.makeFolders(observesFileChanges: false)
+                guard let parent = workspace.current, case .folders(let folder) = parent.payload else { return XCTFail("Missing folder comparison") }
+                folder.openPath(directory.path, onLeft: onLeft)
+                try await waitUntil { folder.complete && !folder.scanning }
+                XCTAssertEqual((onLeft ? folder.left : folder.right)?.path, directory.path)
+                XCTAssertNil(onLeft ? folder.right : folder.left)
+                XCTAssertTrue(folder.canRefreshComparison)
+                XCTAssertEqual(folder.rows.map(\.entry.path), ["nested"])
+
+                folder.selection = [Data("nested".utf8)]
+                folder.openSelected()
+                let item = try XCTUnwrap(folder.rows.first { $0.entry.path == path })
+                XCTAssertEqual(item.entry.state, onLeft ? .leftOnly : .rightOnly)
+                folder.selection = [item.id]
+                XCTAssertFalse(folder.canPreview(ids: folder.selection))
+                folder.prepare(onLeft ? .right : .left)
+                XCTAssertFalse(folder.preparing)
+                XCTAssertFalse(folder.showPreview)
+
+                folder.openSelected()
+                guard let child = workspace.current, case .text(let editor) = child.payload else { return XCTFail("Missing text comparison") }
+                XCTAssertEqual(child.parent, parent.id)
+                XCTAssertEqual(editor.pane(side).url?.path, file.path)
+                XCTAssertNil(editor.pane(side.other).url)
+                XCTAssertFalse(editor.pane(side.other).missing)
+                try await waitUntil { !editor.pane(side).busy }
+                XCTAssertEqual(editor.pane(side).buffer.content.string, "before")
+                XCTAssertTrue(editor.edit(side, raw: NSRange(location: 0, length: 6), replacement: "after"))
+                let saved = await editor.save(side)
+                XCTAssertTrue(saved)
+                XCTAssertEqual(try Data(contentsOf: file), Data("after".utf8))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+                await workspace.close(child.id)
+
+                try write("after", to: path, in: other)
+                folder.openPath(other.path, onLeft: !onLeft)
+                try await waitUntil { folder.complete && !folder.scanning }
+                XCTAssertEqual(folder.allEntries.first { $0.path == path }?.state, .identical)
+                await workspace.close(parent.id)
+            }
+        }
+    }
+
+    func testReplacingASingleRootBlocksSavingAChildAndInvalidatesTheListing() async throws {
+        try await fixture { temp, _, right in
+            let path = "note.txt"
+            let file = right.appendingPathComponent(path)
+            try write("original", to: path, in: right)
+            let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: temp.appendingPathComponent("sessions.json")))
+            workspace.makeFolders(right: right, observesFileChanges: false)
+            guard case .folders(let folder)? = workspace.current?.payload else { return XCTFail("Missing folder comparison") }
+            try await waitUntil { folder.complete && !folder.scanning }
+            folder.selection = [Data(path.utf8)]
+            folder.openSelected()
+            guard case .text(let editor)? = workspace.current?.payload else { return XCTFail("Missing text comparison") }
+            try await waitUntil { !editor.pane(.right).busy }
+            XCTAssertTrue(editor.edit(.right, raw: NSRange(location: 0, length: 8), replacement: "edited"))
+
+            let moved = temp.appendingPathComponent("moved", isDirectory: true)
+            try FileManager.default.moveItem(at: right, to: moved)
+            try write("replacement", to: path, in: right)
+            let saved = await editor.save(.right)
+            XCTAssertFalse(saved)
+            XCTAssertEqual(editor.pane(.right).buffer.content.string, "edited")
+            XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(path)), Data("original".utf8))
+            XCTAssertEqual(try Data(contentsOf: file), Data("replacement".utf8))
+            folder.refresh()
+            XCTAssertFalse(folder.complete)
+            XCTAssertTrue(folder.rows.isEmpty)
+            XCTAssertNotNil(folder.notice)
+            await folder.close()
+        }
+    }
+
     func testExternalWriteReplacesFolderVerdict() async throws {
         try await fixture { _, left, right in
             for dir in [left, right] { try Data("one".utf8).write(to: dir.appendingPathComponent("old")) }
@@ -959,7 +1044,15 @@ final class FolderSessionTests: XCTestCase {
                 window.appearance = NSAppearance(named: appearance)
                 XCTAssertNotNil(try anchor.pointerMenu(for: event(.rightMouseDown, column: 1)))
                 try await checkTint([0, 1, 2])
+                XCTAssertFalse(try anchor.handle(event(.mouseMoved, column: 5)))
+                XCTAssertEqual(session.suggestedCopyDirection, .left)
+                XCTAssertFalse(try anchor.handle(event(.mouseMoved, column: 3)))
+                XCTAssertEqual(session.suggestedCopyDirection, .left)
+                XCTAssertFalse(try anchor.handle(event(.mouseMoved, column: 1)))
+                XCTAssertEqual(session.suggestedCopyDirection, .right)
+                XCTAssertEqual(session.selectionScope, .left)
                 XCTAssertFalse(try anchor.handle(event(.leftMouseDown, column: 6)))
+                XCTAssertEqual(session.suggestedCopyDirection, .left)
                 try await checkTint([4, 5, 6])
                 XCTAssertFalse(try anchor.handle(event(.leftMouseDown, column: 3)))
                 try await checkTint(Set(0..<7))

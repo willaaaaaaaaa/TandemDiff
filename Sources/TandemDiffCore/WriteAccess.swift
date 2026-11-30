@@ -56,13 +56,13 @@ final class WriteHandle {
         return nil
     }
 
-    func regular(_ url: URL, writable: Bool = false) throws -> WriteHandle {
+    func regular(_ url: URL) throws -> WriteHandle {
         let name = url.lastPathComponent
         guard let before = try entry(name), before.st_mode & S_IFMT == S_IFREG else {
             throw WriteFailure(.init("“\(name)” is missing or is not a regular file.", "“\(name)”不存在或并非普通文件。"))
         }
         try LocalAccess.checkName(name, directory: false, parentName: url.deletingLastPathComponent().lastPathComponent)
-        let flags = (writable ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC
         let result = try WriteHandle(openat(fd, name, flags), .init("Open “\(name)”", "打开“\(name)”"))
         guard FileVersion(before) == (try FileVersion(result.info())) else { throw staleFile() }
         try result.requireSpelling(name)
@@ -139,6 +139,7 @@ struct WriteFileMetadata: Equatable {
     let flags: UInt32
     let acl: Data?
     let attributes: [Data: Data]
+    private var systemProvenance: Data?
 
     init(_ file: WriteHandle) throws {
         let info = try file.info()
@@ -176,7 +177,14 @@ struct WriteFileMetadata: Equatable {
             values[key] = value
             budget -= size
         }
+        systemProvenance = values.removeValue(forKey: Data("com.apple.provenance".utf8))
         attributes = values
+    }
+
+    func preservesMetadata(of original: Self) -> Bool {
+        var replacement = self
+        replacement.systemProvenance = original.systemProvenance
+        return replacement == original
     }
 
     func protectOverwrite(_ info: stat) throws {
@@ -187,7 +195,7 @@ struct WriteFileMetadata: Equatable {
     }
 
     func protectCopySource() throws {
-        guard acl == nil, flags == 0, attributes.keys.allSatisfy({ $0.elementsEqual("com.apple.provenance".utf8) }) else {
+        guard acl == nil, flags == 0, attributes.isEmpty else {
             throw WriteFailure(.init("The source has extended metadata that folder copy cannot preserve.", "源文件包含文件夹复制无法保留的扩展元数据。"))
         }
     }
@@ -213,7 +221,7 @@ struct WriteFileMetadata: Equatable {
             try checked(result, .init("Preserve extended attribute “\(name)”", "保留扩展属性“\(name)”"))
         }
         if flags != current.flags { try checked(fchflags(stage.fd, flags), .init("Preserve file flags", "保留文件标志")) }
-        guard try WriteFileMetadata(stage) == self else { throw WriteFailure(.init("Staged permissions or metadata differ from the original.", "暂存文件的权限或元数据与原文件不同。")) }
+        guard try WriteFileMetadata(stage).preservesMetadata(of: self) else { throw WriteFailure(.init("Staged permissions or metadata differ from the original.", "暂存文件的权限或元数据与原文件不同。")) }
     }
 }
 

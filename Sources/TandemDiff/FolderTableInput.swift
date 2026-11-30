@@ -16,6 +16,10 @@ struct FolderTableInput: NSViewRepresentable {
         func handle(_ event: NSEvent) -> Bool {
             guard let window, event.window === window, window.attachedSheet == nil,
                   NSApp.modalWindow == nil, !isHiddenOrHasHiddenAncestor else { return false }
+            if event.type == .mouseMoved {
+                if let side = columnHit(for: event)?.side { input?.session.pointAtSide(side) }
+                return false
+            }
             if event.type == .keyDown {
                 return window.isKeyWindow && handleSelectionKey(event, responder: window.firstResponder)
             }
@@ -26,6 +30,7 @@ struct FolderTableInput: NSViewRepresentable {
                         let rows = input.session.rows
                         let entry = rows[hit.row].entry
                         guard entry.url(on: side) != nil else { return true }
+                        input.session.pointAtSide(side)
                         let selectedIDs = Set(hit.table.selectedRowIndexes.map { rows[$0].id })
                         input.session.toggleSelectedSide(side, of: entry, extending: selectedIDs)
                         let selection = input.session.selection
@@ -98,18 +103,23 @@ struct FolderTableInput: NSViewRepresentable {
             return (table, menu.nativeMenu())
         }
 
-        private func tableHit(for event: NSEvent) -> (table: NSTableView, row: Int, side: TextSide?)? {
-            guard let input, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)),
+        private func columnHit(for event: NSEvent) -> (table: NSTableView, location: NSPoint, side: TextSide?)? {
+            guard event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)),
                   let table = table(at: event.locationInWindow) else { return nil }
             let location = table.convert(event.locationInWindow, from: nil)
-            let row = table.row(at: location)
-            guard input.session.rows.indices.contains(row), table.numberOfRows == input.session.rows.count else { return nil }
-            trackScrollView(table, in: input.session)
             switch table.column(at: location) {
-            case 0...2: return (table, row, .left)
-            case 4...6: return (table, row, .right)
-            default: return (table, row, nil)
+            case 0...2: return (table, location, .left)
+            case 4...6: return (table, location, .right)
+            default: return (table, location, nil)
             }
+        }
+
+        private func tableHit(for event: NSEvent) -> (table: NSTableView, row: Int, side: TextSide?)? {
+            guard let input, let hit = columnHit(for: event) else { return nil }
+            let row = hit.table.row(at: hit.location)
+            guard input.session.rows.indices.contains(row), hit.table.numberOfRows == input.session.rows.count else { return nil }
+            trackScrollView(hit.table, in: input.session)
+            return (hit.table, row, hit.side)
         }
 
         func connectScrollView() {
@@ -129,7 +139,8 @@ struct FolderTableInput: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil else { return }
+            guard let window else { return }
+            window.acceptsMouseMovedEvents = true
             DispatchQueue.main.async { [weak self] in self?.connectScrollView() }
         }
 
@@ -152,7 +163,7 @@ struct FolderTableInput: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor {
         let view = Anchor()
         NotificationCenter.default.addObserver(view, selector: #selector(Anchor.menuDidSendAction(_:)), name: NSMenu.didSendActionNotification, object: nil)
-        view.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown, .leftMouseDown]) { [weak view] event in
+        view.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown, .leftMouseDown, .mouseMoved]) { [weak view] event in
             view?.handle(event) == true ? nil : event
         }
         return view

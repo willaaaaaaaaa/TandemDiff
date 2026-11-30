@@ -94,9 +94,11 @@ private struct ExistingTarget {
 
     init(_ directory: WriteDirectory, url: URL, version: FileVersion) throws {
         let name = url.lastPathComponent
-        let file = try directory.handle.regular(url, writable: true)
+        let file = try directory.handle.regular(url)
         let info = try file.info()
         guard FileVersion(info) == version, info.st_dev == directory.identities.last?.device else { throw staleFile() }
+        try checked(faccessat(directory.handle.fd, name, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW),
+                    .init("Check write access to “\(name)”", "检查“\(name)”的写入权限"))
         var volume = statfs()
         try checked(fstatfs(file.fd, &volume), .init("Inspect destination ownership policy", "检查目标的所有权策略"))
         guard volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0 else {
@@ -347,7 +349,7 @@ public actor FileWriter {
         if let target { try target.metadata.apply(to: stage, from: target.file) }
         try checked(fsync(stage.fd), .init("Flush staged file", "同步暂存文件"))
         let staged = try stage.info()
-        if let target, try WriteFileMetadata(stage) != target.metadata { throw staleFile() }
+        if let target, try !WriteFileMetadata(stage).preservesMetadata(of: target.metadata) { throw staleFile() }
         guard try payload.equals(stage) else { throw WriteFailure(.init("Staged bytes differ from the approved source.", "暂存的字节内容与已确认的源文件不同。")) }
         try verify()
         try Task.checkCancellation()

@@ -114,6 +114,12 @@ enum FolderSelectionScope: String, Codable {
 enum CopyDirection {
     case right, left
 
+    init(from side: TextSide) { self = side == .left ? .right : .left }
+
+    var source: TextSide { self == .right ? .left : .right }
+
+    var symbol: String { self == .right ? "arrowshape.right.fill" : "arrowshape.left.fill" }
+
     var diagnostic: DiagnosticText {
         self == .right ? .init("Copy to Right", "复制到右侧") : .init("Copy to Left", "复制到左侧")
     }
@@ -158,6 +164,8 @@ struct FolderCopyItem: Identifiable, Sendable {
 final class FolderSession: ObservableObject {
     @Published private(set) var left: URL?
     @Published private(set) var right: URL?
+    var hasRoots: Bool { left != nil || right != nil }
+    var hasPairedRoots: Bool { left != nil && right != nil }
     @Published var rules = NameRules()
     @Published var filter: FolderFilter = .all {
         didSet {
@@ -183,7 +191,16 @@ final class FolderSession: ObservableObject {
         }
     }
     @Published var selectionScope: FolderSelectionScope = .both {
-        didSet { clearSelectedSides() }
+        didSet {
+            if let side = selectionScope.side { pointAtSide(side) }
+            clearSelectedSides()
+        }
+    }
+    @Published private(set) var suggestedCopyDirection = CopyDirection.right
+
+    func pointAtSide(_ side: TextSide) {
+        let direction = CopyDirection(from: side)
+        if suggestedCopyDirection != direction { suggestedCopyDirection = direction }
     }
     @Published private(set) var selectedSides: [Data: FolderSelectionScope] = [:]
     var pairScrollOrigin: NSPoint?
@@ -294,6 +311,15 @@ final class FolderSession: ObservableObject {
         let right: URL?
         let leftIdentity: RootIdentity?
         let rightIdentity: RootIdentity?
+
+        var isCurrent: Bool {
+            func matches(_ url: URL?, _ identity: RootIdentity?) -> Bool {
+                guard let url else { return identity == nil }
+                guard let identity else { return false }
+                return RootIdentity(url) == identity
+            }
+            return matches(left, leftIdentity) && matches(right, rightIdentity)
+        }
     }
 
     private var location: Location {
@@ -305,13 +331,13 @@ final class FolderSession: ObservableObject {
     var canGoForward: Bool { !copying && !nextLocations.isEmpty }
 
     private func rememberLocation() {
-        if left != nil || right != nil { previousLocations.append(location) }
+        if hasRoots { previousLocations.append(location) }
         nextLocations.removeAll()
     }
 
     func visitLocation(backward: Bool) {
         guard !copying, let target = backward ? previousLocations.popLast() : nextLocations.popLast() else { return }
-        guard target.leftIdentity == RootIdentity(target.left), target.rightIdentity == RootIdentity(target.right) else {
+        guard target.isCurrent else {
             noticeMessage = .init("A folder in the history moved or was replaced.", "历史记录中的文件夹已移动或被替换。")
             return
         }
@@ -324,8 +350,8 @@ final class FolderSession: ObservableObject {
     }
 
     func useAsRoots(_ entry: FolderEntry, side: TextSide? = nil) {
-        guard complete, !copying, let left, let right, entry.canBeBaseFolder(on: side) else { return }
-        guard rootsAreCurrent(left, right),
+        guard complete, !copying, entry.canBeBaseFolder(on: side) else { return }
+        guard location.isCurrent,
               let current = rows.first(where: { $0.id == entry.id })?.entry,
               current.canBeBaseFolder(on: side), current.left == entry.left, current.right == entry.right else {
             refresh()
@@ -341,8 +367,8 @@ final class FolderSession: ObservableObject {
 
     func useSelectedFoldersAsRoots() {
         guard complete, !copying, let pair = selectedPair, pair.canUseAsRoots,
-              let left, let right, let newLeft = pair.left.left, let newRight = pair.right.right else { return }
-        guard rootsAreCurrent(left, right) else { refresh(); return }
+              hasPairedRoots, let newLeft = pair.left.left, let newRight = pair.right.right else { return }
+        guard location.isCurrent else { refresh(); return }
         setRootPair(newLeft, newRight, expectedLeft: pair.left.leftVersion, expectedRight: pair.right.rightVersion)
     }
 
@@ -596,23 +622,29 @@ final class FolderSession: ObservableObject {
         if !keepPreviousRows { entries = [] }
         noticeMessage = nil
         generation = UUID()
-        guard let left, let right else { entries = []; watchRoots([]); return }
-        guard rootsAreCurrent(left, right) else {
+        guard hasRoots else { entries = []; watchRoots([]); return }
+        let location = location
+        guard location.isCurrent else {
             entries = []
             watchRoots([])
             noticeMessage = .init("A root moved or was replaced. Browse to select it again.", "根文件夹已移动或被替换，请使用浏览重新选择。")
             return
         }
-        watchRoots([left, right])
+        let left = location.left
+        let right = location.right
+        let roots = [left, right].compactMap { $0 }
+        watchRoots(roots)
         let generation = generation
         let rules = rules
         let showExcluded = showExcluded
         scanning = true
         if let selectedIDs {
             log(.init("Comparing contents of selected items (\(selectedIDs.count))", "正在比较所选项目的内容 (\(selectedIDs.count))"))
-        } else {
+        } else if let left, let right {
             let paths = left.path + " ↔ " + right.path
             log(.init("Comparing " + paths, "正在比较 " + paths))
+        } else if let root = roots.first {
+            log(.init("Browsing " + root.path, "正在浏览 " + root.path))
         }
 
         enum Event: Sendable {
@@ -651,7 +683,7 @@ final class FolderSession: ObservableObject {
                         lastFlush = .now
                     }
                 case .end(let result):
-                    guard self.rootsAreCurrent(left, right) else {
+                    guard location.isCurrent else {
                         self.entries = []
                         self.complete = false
                         self.noticeMessage = .init("A root changed during the scan. Browse to select it again.", "扫描期间根文件夹已变化，请使用浏览重新选择。")
@@ -659,7 +691,7 @@ final class FolderSession: ObservableObject {
                     }
                     self.entries = result
                     self.complete = true
-                    self.log(.init("Comparison complete", "比较完成"))
+                    self.log(left != nil && right != nil ? .init("Comparison complete", "比较完成") : .init("Folder scan complete", "文件夹扫描完成"))
                     self.restoreVisibleSelection()
                 case .failure(let message):
                     if keepPreviousRows { self.entries = [] } else { self.entries.append(contentsOf: pending) }
@@ -673,11 +705,6 @@ final class FolderSession: ObservableObject {
     private func log(_ message: DiagnosticText) {
         activity.append(FolderActivity(diagnostic: message))
         if activity.count > 100 { activity.removeFirst() }
-    }
-
-    private func rootsAreCurrent(_ left: URL, _ right: URL) -> Bool {
-        guard let leftIdentity, let rightIdentity else { return false }
-        return RootIdentity(left) == leftIdentity && RootIdentity(right) == rightIdentity
     }
 
     private func watchRoots(_ urls: [URL]) {
@@ -766,8 +793,8 @@ final class FolderSession: ObservableObject {
     }
 
     private func openTextPair(_ pair: FolderSelectionPair) {
-        guard let left, let right else { return }
-        guard rootsAreCurrent(left, right) else { refresh(); return }
+        guard hasPairedRoots else { return }
+        guard location.isCurrent else { refresh(); return }
         var initialVersions: [TextSide: FileVersion] = [:]
         if !complete {
             guard rules.admitsTextPath(pair.left.path), rules.admitsTextPath(pair.right.path) else {
@@ -788,9 +815,8 @@ final class FolderSession: ObservableObject {
     }
 
     func openItems(ids: Set<Data>) {
-        guard !copying, !ids.isEmpty, let left, let right else { return }
-        guard rootsAreCurrent(left, right) else { refresh(); return }
-        guard complete else { return }
+        guard complete, !copying, !ids.isEmpty else { return }
+        guard location.isCurrent else { refresh(); return }
         let items = rows.filter { ids.contains($0.id) }
         guard items.count == ids.count else { return }
         if items.count == 1, let first = items.first, first.entry.isDirectory { toggle(first.id) }
@@ -841,17 +867,19 @@ final class FolderSession: ObservableObject {
         refresh()
     }
 
-    func canPreview(ids: Set<Data>) -> Bool {
-        complete && !writeProtected && !copying && !preparing && !ids.isEmpty && rows.contains { ids.contains($0.id) }
+    func canPreview(ids: Set<Data>, source: TextSide? = nil) -> Bool {
+        hasPairedRoots && complete && !writeProtected && !copying && !preparing && !ids.isEmpty && rows.contains { row in
+            ids.contains(row.id) && (source.map { row.entry.url(on: $0) != nil } ?? true)
+        }
     }
 
     func canPreview(_ direction: CopyDirection, ids: Set<Data>? = nil) -> Bool {
-        canPreview(ids: copySources(ids ?? selection, direction: direction))
+        canPreview(ids: copySources(ids ?? selection, direction: direction), source: direction.source)
     }
 
     private func copySources(_ ids: Set<Data>, direction: CopyDirection) -> Set<Data> {
         guard !selectedSides.isEmpty else { return ids }
-        return ids.filter { selectedSides[$0]?.includes(direction == .right ? .left : .right) == true }
+        return ids.filter { selectedSides[$0]?.includes(direction.source) == true }
     }
 
     func setWriteProtection(_ value: Bool) async {
@@ -873,8 +901,8 @@ final class FolderSession: ObservableObject {
 
     func prepare(_ direction: CopyDirection, selectedIDs: Set<Data>? = nil) {
         let sourceIDs = copySources(selectedIDs ?? selection, direction: direction)
-        guard let left, let right, canPreview(ids: sourceIDs) else { return }
-        guard rootsAreCurrent(left, right) else { refresh(); return }
+        guard let left, let right, canPreview(ids: sourceIDs, source: direction.source) else { return }
+        guard location.isCurrent else { refresh(); return }
         let sourceRoot = direction == .right ? left : right
         let targetRoot = direction == .right ? right : left
         let generation = generation
@@ -974,7 +1002,7 @@ final class FolderSession: ObservableObject {
 
     func executeCopy() {
         guard let left, let right, complete, showPreview, !writeProtected, !copying, !previewIsResult else { return }
-        guard rootsAreCurrent(left, right) else { refresh(); return }
+        guard location.isCurrent else { refresh(); return }
         let sourceRoot = copyDirection == .right ? left : right
         let targetRoot = copyDirection == .right ? right : left
         let paths = Set(preview.filter { $0.action.executable }.flatMap { [$0.source, $0.destination].compactMap { $0 } })

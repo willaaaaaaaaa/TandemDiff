@@ -80,6 +80,8 @@ final class WriteOperationsTests: XCTestCase {
         let marker = Data([0, 4, 255, 2])
         let name = "com.tandemdiff.fixture"
         XCTAssertEqual(marker.withUnsafeBytes { setxattr(target.path, name, $0.baseAddress, $0.count, 0, 0) }, 0)
+        let quarantine = Data("0081;00000000;TandemDiffFixture;".utf8)
+        XCTAssertEqual(quarantine.withUnsafeBytes { setxattr(target.path, "com.apple.quarantine", $0.baseAddress, $0.count, 0, 0) }, 0)
         let chmod = Process()
         chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
         chmod.arguments = ["+a", "everyone allow read,readattr", target.path]
@@ -102,6 +104,7 @@ final class WriteOperationsTests: XCTestCase {
         let original = try metadata()
         XCTAssertNotNil(original.acl)
         XCTAssertEqual(original.attributes[Data(name.utf8)], marker)
+        XCTAssertEqual(original.attributes[Data("com.apple.quarantine".utf8)], quarantine)
         let baseline = try WriteBaseline.read(target)
         try await writer.save(new, to: target, expecting: .existing(baseline))
         XCTAssertEqual(try Data(contentsOf: target), new)
@@ -112,6 +115,18 @@ final class WriteOperationsTests: XCTestCase {
         XCTAssertEqual(after.st_gid, before.st_gid)
         XCTAssertEqual(after.st_mode, before.st_mode)
         XCTAssertEqual(try names(right), ["protected"])
+    }
+
+    func testA11ReadOnlyFileInWritableFolderStaysUnchanged() async throws {
+        if geteuid() == 0 { throw XCTSkip("Requires a user without write access to a read-only file") }
+        let target = right.appendingPathComponent("read-only.txt")
+        try old.write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: target.path)
+        let baseline = try WriteBaseline.read(target)
+        await blocked { try await self.writer.save(self.new, to: target, expecting: .existing(baseline)) }
+        XCTAssertEqual(try Data(contentsOf: target), old)
+        XCTAssertEqual(try FileVersion.read(target), baseline.version)
+        XCTAssertEqual(try names(right), ["read-only.txt"])
     }
 
     func testA11CanonicalEquivalentAttributeNamesRetainDistinctValues() async throws {

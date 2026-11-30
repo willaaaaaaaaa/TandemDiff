@@ -4,6 +4,9 @@
 
 ### Added
 
+- Browse a folder and open its text files with just one side selected. Add a second folder to compare the two trees.
+- Copy an individual difference in either direction with the arrows beside its lines.
+- In Folder Compare, point at the source side and click the toolbar copy arrow to preview the transfer.
 - Command-click items on opposite sides of Folder Compare to compare two text files directly or set two folders as the comparison roots, even when their names differ.
 
 ### Changed
@@ -12,6 +15,8 @@
 
 ### Fixed
 
+- Save edited files even when macOS assigns a different provenance attribute to their replacements.
+- Save the destination of a text transfer with Command-S immediately after applying the change.
 - Open two text files selected with Command-click while Folder Compare scans the remaining items.
 
 ## 0.1.0 (2026-11-22)

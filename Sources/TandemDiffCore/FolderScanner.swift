@@ -98,6 +98,10 @@ public enum FolderScanner {
             guard try FileVersion.read(descriptor: fd.raw) == version else { throw FolderAccessError.stale }
         }
 
+        func verifyRoot() throws {
+            guard try FileVersion.read(url) == version else { throw FolderAccessError.stale }
+        }
+
         // An exact enumerated spelling is absent. Ask this particular filesystem which
         // existing name, if any, a lookup of the proposed spelling would actually use.
         func equivalentSpelling(_ name: String) throws -> String? {
@@ -349,16 +353,18 @@ public enum FolderScanner {
         }
     }
 
-    /// A scoped scan replaces selected subtrees in the previous result and recomputes their ancestors.
-    public static func scan(left: URL, right: URL, rules: NameRules, showExcluded: Bool = false, rechecking: (ids: Set<Data>, entries: [FolderEntry])? = nil, onRow: @Sendable (FolderEntry) -> Void = { _ in }) throws -> [FolderEntry] {
-        try withoutActuallyEscaping(onRow) { publish in
+    /// An unselected root contributes no entries. A scoped scan replaces selected subtrees in the previous result and recomputes their ancestors.
+    public static func scan(left: URL?, right: URL?, rules: NameRules, showExcluded: Bool = false, rechecking: (ids: Set<Data>, entries: [FolderEntry])? = nil, onRow: @Sendable (FolderEntry) -> Void = { _ in }) throws -> [FolderEntry] {
+        guard left != nil || right != nil else { return [] }
+        return try withoutActuallyEscaping(onRow) { publish in
             try LocalAccess.withoutMaterializing {
-                let a = try Directory(url: left, fd: LocalAccess.openPath(left, flags: O_RDONLY | O_DIRECTORY))
-                let b = try Directory(url: right, fd: LocalAccess.openPath(right, flags: O_RDONLY | O_DIRECTORY))
+                let a = try left.map { try Directory(url: $0, fd: LocalAccess.openPath($0, flags: O_RDONLY | O_DIRECTORY)) }
+                let b = try right.map { try Directory(url: $0, fd: LocalAccess.openPath($0, flags: O_RDONLY | O_DIRECTORY)) }
                 let compiled = FolderRules(rules)
                 let scan = Scan(rules: compiled, showExcluded: showExcluded, selectedIDs: rechecking?.ids ?? [])
                 let rows = try scan.descend(left: a, right: b, prefix: "", admitted: compiled.admitsRoot, excluded: false, previous: rechecking?.entries, onRow: publish)
-                guard try FileVersion.read(left) == a.version, try FileVersion.read(right) == b.version else { throw FolderAccessError.stale }
+                try a?.verifyRoot()
+                try b?.verifyRoot()
                 try Task.checkCancellation()
                 return rows
             }

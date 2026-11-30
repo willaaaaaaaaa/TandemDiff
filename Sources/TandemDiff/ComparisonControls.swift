@@ -43,7 +43,7 @@ extension FolderSession {
     }
 
     var canNavigateDifferences: Bool { !copying && rows.contains { $0.entry.state.isDifference } }
-    var canRefreshComparison: Bool { left != nil && right != nil && !scanning && !preparing && !copying }
+    var canRefreshComparison: Bool { hasRoots && !scanning && !preparing && !copying }
 }
 
 extension TextSessionModel {
