@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Start one comparison after TandemDiff saves or copies files. Before, a save started a second one for the file watcher and a folder copy started one more per copied file.
 - Save edited files even when macOS assigns a different provenance attribute to their replacements.
 - Save the destination of a text transfer with Command-S immediately after applying the change.
 - Open two text files selected with Command-click while Folder Compare scans the remaining items.

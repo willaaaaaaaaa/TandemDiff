@@ -401,6 +401,7 @@ final class FolderSession: ObservableObject {
     private let observesFileChanges: Bool
     private var folderEvents: FolderEvents?
     private var observedPaths = [String]()
+    private var deferredOwnEvents: [FolderEvent] = []
     private var scanTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var copyTask: Task<Void, Never>?
@@ -622,6 +623,7 @@ final class FolderSession: ObservableObject {
         if !keepPreviousRows { entries = [] }
         noticeMessage = nil
         generation = UUID()
+        deferredOwnEvents = []
         guard hasRoots else { entries = []; watchRoots([]); return }
         let location = location
         guard location.isCurrent else {
@@ -698,7 +700,10 @@ final class FolderSession: ObservableObject {
                     self.noticeMessage = message
                 }
             }
-            if let self, self.generation == generation { self.scanning = false }
+            if let self, self.generation == generation {
+                self.scanning = false
+                self.reviewDeferredOwnEvents()
+            }
         }
     }
 
@@ -715,9 +720,43 @@ final class FolderSession: ObservableObject {
         }
         guard paths != observedPaths else { return }
         observedPaths = paths
-        folderEvents = paths.isEmpty ? nil : FolderEvents(paths: paths) { [weak self] in
-            guard let self, !self.copying, !self.closed else { return }
-            self.refresh()
+        folderEvents = paths.isEmpty ? nil : FolderEvents(paths: paths) { [weak self] events in
+            self?.watcherChanged(events)
+        }
+    }
+
+    func watcherChanged(_ events: [FolderEvent]) {
+        guard !copying, !closed else { return }
+        if events.contains(where: { !$0.isOwn || $0.needsFullScan }) {
+            refresh()
+        } else if scanning {
+            deferredOwnEvents += events
+        } else if !ownEventsMatchScannedVersions(events) {
+            refresh()
+        }
+    }
+
+    private func reviewDeferredOwnEvents() {
+        guard !deferredOwnEvents.isEmpty else { return }
+        let events = deferredOwnEvents
+        deferredOwnEvents = []
+        if !ownEventsMatchScannedVersions(events) { refresh() }
+    }
+
+    private func ownEventsMatchScannedVersions(_ events: [FolderEvent]) -> Bool {
+        guard complete else { return false }
+        let versions: [Data: (left: FileVersion?, right: FileVersion?)] = Dictionary(allEntries.map { ($0.id, ($0.leftVersion, $0.rightVersion)) }) { first, _ in first }
+        let leftPrefix = left.flatMap { try? LocalAccess.canonicalURL($0).path }.map { $0 + "/" }
+        let rightPrefix = right.flatMap { try? LocalAccess.canonicalURL($0).path }.map { $0 + "/" }
+        func recorded(_ path: String) -> FileVersion? {
+            if let leftPrefix, path.hasPrefix(leftPrefix) { return versions[Data(path.dropFirst(leftPrefix.count).utf8)]?.left }
+            if let rightPrefix, path.hasPrefix(rightPrefix) { return versions[Data(path.dropFirst(rightPrefix.count).utf8)]?.right }
+            return nil
+        }
+        return events.allSatisfy { event in
+            let scanned = recorded(event.path)
+            guard let current = try? FileVersion.read(LocalAccess.exactURL(event.path)) else { return scanned == nil }
+            return scanned == current
         }
     }
 
@@ -1017,8 +1056,8 @@ final class FolderSession: ObservableObject {
                 let failed = preview.filter { $0.action == .failed || $0.action == .blocked }.count
                 log(copyDirection.diagnostic.appending(.init("\(changed.count) copied, \(failed) failed or blocked", "已复制 \(changed.count) 项，失败或受阻 \(failed) 项"), separator: " · "))
                 previewIsResult = true
-                copying = false
                 for url in changed { registry.diskChanged(url) }
+                copying = false
                 refresh()
             }
             for index in preview.indices where preview[index].action.executable {

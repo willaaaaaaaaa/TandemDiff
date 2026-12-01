@@ -34,6 +34,7 @@ Use the packaged app for keyboard, pointer, accessibility, and input-method chec
 | A20 | With a paired file selected, move the pointer over the left columns and click **Copy**. Cancel, then repeat from the right columns. | The toolbar arrow changes direction without changing the selection. Each preview names the opposite destination. Cancelling leaves both files byte-identical to their originals. |
 | A21 | With the caret outside a difference, use the arrow beside that block. Try replacements, one-sided lines and the arrow beside the empty side. Undo, redo, and press Command-S. | Each arrow changes only that block in the destination draft. One undo restores it. Command-S writes the destination and preserves the source bytes. |
 | A22 | Edit an untagged file or one created by a different app. Save through its pane button and check the file with an independent reader. Repeat after an external edit. | The first save writes the edited bytes and preserves app-writable metadata, including quarantine. macOS manages provenance on the replacement. The stale save leaves the external bytes intact and the draft available. |
+| A23 | With file watching on, open a paired text file, save it, and return to the folder view. Then change a file from another app, and copy several files between the roots. | The activity log records one comparison for the save, one for the external change, and one for the copy. The folder rows show each saved, changed, and copied file. |
 
 ### A08 middle-line fixture
 
