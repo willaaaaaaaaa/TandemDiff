@@ -512,16 +512,17 @@ struct FolderView: View {
                 Text(L("\(session.directoryCount) parent folders may be created.", "可能创建 \(session.directoryCount) 个上级文件夹。"))
                     .font(.callout)
             }
+            copyRoots
             Table(session.preview) {
                 TableColumn(L("Destination", "目标文件")) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.path).lineLimit(1)
-                        Text(item.destination.path).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .help(item.destination.path)
+                    Text(item.path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(item.destination.path)
                 }
+                .width(min: 280, ideal: 420)
                 TableColumn(L("Action", "动作")) { item in Text(item.action.label) }
-                    .width(min: 75, ideal: 110)
+                    .width(min: 75, ideal: 90, max: 120)
                 TableColumn(L("Details", "详情")) { item in Text(item.reason).help(item.reason) }
                     .width(min: 150, ideal: 220)
             }
@@ -542,7 +543,26 @@ struct FolderView: View {
             }
         }
         .padding(22)
-        .frame(minWidth: 700, minHeight: 400)
+        // A narrower sheet squeezes Details below its minimum width.
+        .frame(minWidth: 840, minHeight: 400)
+    }
+
+    @ViewBuilder private var copyRoots: some View {
+        if let left = session.left, let right = session.right {
+            let source = session.copyDirection == .right ? left : right
+            let destination = session.copyDirection == .right ? right : left
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 2) {
+                GridRow { copyRoot(L("Source folder", "来源文件夹"), source) }
+                GridRow { copyRoot(L("Destination folder", "目标文件夹"), destination) }
+            }
+            .font(.callout)
+        }
+    }
+
+    @ViewBuilder private func copyRoot(_ title: String, _ url: URL) -> some View {
+        Text(title).foregroundStyle(.secondary)
+        // Without a cap, a long root path widens the sheet past the window.
+        Text(url.path).textSelection(.enabled).lineLimit(1).truncationMode(.middle).frame(maxWidth: 660, alignment: .leading).help(url.path)
     }
 }
 
