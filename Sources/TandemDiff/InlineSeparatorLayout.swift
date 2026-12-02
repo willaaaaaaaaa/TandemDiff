@@ -18,6 +18,7 @@ final class InlineSeparatorLayout: NSLayoutManager, NSLayoutManagerDelegate, NST
 
     static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private static let separators = CharacterSet(charactersIn: String(decoding: Separator.allCases.map(\.rawValue), as: UTF16.self))
+    private static let lineEndings = CharacterSet(charactersIn: "\r\n")
 
     static func requiresInlineLayout(_ text: String) -> Bool {
         text.rangeOfCharacter(from: separators) != nil
@@ -45,6 +46,23 @@ final class InlineSeparatorLayout: NSLayoutManager, NSLayoutManagerDelegate, NST
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         delegate = self
+    }
+
+    override func processEditing(for storage: NSTextStorage, edited mask: NSTextStorageEditActions, range: NSRange,
+                                 changeInLength delta: Int, invalidatedRange: NSRange) {
+        var update = invalidatedRange
+        if update.location > 0 {
+            let source = storage.mutableString
+            let preceding = NSRange(location: 0, length: update.location)
+            let lastEnding = source.rangeOfCharacter(from: Self.lineEndings, options: [.backwards, .literal], range: preceding)
+            let lineStart = lastEnding.location == NSNotFound ? 0 : NSMaxRange(lastEnding)
+            let beforeEdit = NSRange(location: lineStart, length: update.location - lineStart)
+            // TextKit can restart incremental layout at its paragraph boundary inside our logical line.
+            if source.rangeOfCharacter(from: Self.separators, options: .literal, range: beforeEdit).location != NSNotFound {
+                update = NSRange(location: lineStart, length: NSMaxRange(update) - lineStart)
+            }
+        }
+        super.processEditing(for: storage, edited: mask, range: range, changeInLength: delta, invalidatedRange: update)
     }
 
     func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {

@@ -262,10 +262,10 @@ final class TextEditorRenderingTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), source)
     }
 
-    func testMarkedTextCanInsertAndReplaceLiteralMarkerGlyphsNextToSeparators() async throws {
+    func testMarkedTextStaysInlineAndPreservesLiteralMarkerGlyphs() async throws {
         _ = NSApplication.shared
         let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
-        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: "A\u{2028}B"))
+        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: "A\u{2028}BC"))
         for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
         let host = NSHostingView(rootView: TextNativeView(model: model, side: .left))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -274,15 +274,25 @@ final class TextEditorRenderingTests: XCTestCase {
         let editor = try XCTUnwrap(host.textEditor())
         let implicit = NSRange(location: NSNotFound, length: 0)
         let markedCaret = NSRange(location: 1, length: 0)
+        editor.setSelectedRange(NSRange(location: 3, length: 0))
+        editor.setMarkedText("日", selectedRange: markedCaret, replacementRange: implicit)
+        XCTAssertEqual(try visualLineStarts(editor), [0])
+        editor.setMarkedText("日本", selectedRange: markedCaret, replacementRange: implicit)
+        XCTAssertEqual(try visualLineStarts(editor), [0])
+        editor.insertText("日本", replacementRange: implicit)
+        XCTAssertEqual(try visualLineStarts(editor), [0])
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A\u{2028}B日本C")
+        model.history(.left, redo: false)
+        for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
         editor.setSelectedRange(NSRange(location: 1, length: 0))
         editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
-        XCTAssertEqual(editor.accessibilityValue(), "A↵\u{2028}B")
+        XCTAssertEqual(editor.accessibilityValue(), "A↵\u{2028}BC")
         editor.insertText("↵", replacementRange: implicit)
-        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵\u{2028}B")
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵\u{2028}BC")
         editor.setSelectedRange(NSRange(location: 2, length: 1))
         editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
         editor.insertText("↵", replacementRange: implicit)
-        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵↵B")
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵↵BC")
     }
 
     func testNativeTextTransformationsNeverTurnSeparatorsIntoLiteralMarkers() async throws {
