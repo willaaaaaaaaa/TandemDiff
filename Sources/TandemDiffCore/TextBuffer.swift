@@ -196,13 +196,16 @@ public final class TextBuffer {
 
     public func replace(_ range: NSRange, with text: String, keyboardEndings: Bool = false) throws {
         guard range.location >= 0, range.location <= content.utf16Count, range.length >= 0, range.length <= content.utf16Count - range.location else { throw TextFailure.invalidRange }
+        let raw = content.string as NSString
+        let end = NSMaxRange(range)
+        guard range.location == raw.length || !UTF16.isTrailSurrogate(raw.character(at: range.location)),
+              end == raw.length || !UTF16.isTrailSurrogate(raw.character(at: end)) else { throw TextFailure.invalidRange }
         var replacement: String
         if keyboardEndings && (text.utf8.contains(10) || text.utf8.contains(13)) {
             replacement = try TextContent(text).lines.map { $0.text + ($0.ending.isEmpty ? "" : content.preferredEnding) }.joined()
         } else {
             replacement = text
         }
-        let raw = content.string as NSString
         let old = raw.substring(with: range)
         guard !old.utf8.elementsEqual(replacement.utf8) else { return }
         if keyboardEndings { replacement = preservingJoins(replacement, replacing: range, in: raw) }

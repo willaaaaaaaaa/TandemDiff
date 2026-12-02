@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TandemDiffCore
 
@@ -260,12 +261,24 @@ struct TextSessionView: View {
         .fixedSize(horizontal: true, vertical: false).frame(height: detailRowHeight)
     }
 
-    private func detailText(_ line: TextLine?, kind: TextRowKind, spans: [NSRange]?) -> some View {
+    @ViewBuilder private func detailText(_ line: TextLine?, kind: TextRowKind, spans: [NSRange]?) -> some View {
         let value = line?.text ?? ""
         let limited = spans == nil || value.utf8.count > TandemDiffCore.TextAlignment.detailLimit
+        if let spans, !limited, InlineSeparatorLayout.requiresInlineLayout(value) {
+            InlineSeparatorDetail(text: value, kind: kind, spans: spans)
+                .fixedSize(horizontal: true, vertical: false).frame(height: detailRowHeight)
+        } else {
+            Text(detailAttributedText(line, limited: limited, kind: kind, spans: spans ?? []))
+                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                .fixedSize().frame(height: detailRowHeight)
+        }
+    }
+
+    private func detailAttributedText(_ line: TextLine?, limited: Bool, kind: TextRowKind, spans: [NSRange]) -> AttributedString {
+        let value = line?.text ?? ""
         var result = AttributedString(limited ? L("Character detail limit reached", "字符详情已达到上限") : value)
         if line == nil { result = AttributedString("—"); result.foregroundColor = .secondary }
-        for range in limited ? [] : spans ?? [] {
+        for range in limited ? [] : spans {
             if let swiftRange = Range(range, in: value), let attrRange = Range(swiftRange, in: result) {
                 if kind == .minor {
                     result[attrRange].backgroundColor = .secondary.opacity(0.2)
@@ -275,7 +288,52 @@ struct TextSessionView: View {
                 }
             }
         }
-        return Text(result).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-            .fixedSize().frame(height: detailRowHeight)
+        return result
+    }
+}
+
+private struct InlineSeparatorDetail: NSViewRepresentable {
+    let text: String
+    let kind: TextRowKind
+    let spans: [NSRange]
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView()
+        let layout = InlineSeparatorLayout()
+        view.textContainer?.replaceLayoutManager(layout)
+        view.textStorage?.delegate = layout
+        view.isRichText = false
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 0, height: 4)
+        if let container = view.textContainer {
+            container.lineFragmentPadding = 0
+            container.widthTracksTextView = false
+            container.containerSize = NSSize(width: 10_000_000, height: 24)
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        let result = NSMutableAttributedString(string: text, attributes: [
+            .font: InlineSeparatorLayout.font, .foregroundColor: NSColor.textColor
+        ])
+        for range in spans {
+            if kind == .minor {
+                result.addAttribute(.backgroundColor, value: NSColor.secondaryLabelColor.withAlphaComponent(0.2), range: range)
+            } else {
+                result.addAttributes([.foregroundColor: TextDiffPalette.changedText, .backgroundColor: TextDiffPalette.changedRow], range: range)
+            }
+        }
+        (view.layoutManager as? InlineSeparatorLayout)?.applyMarkerFonts(to: result, in: NSRange(location: 0, length: result.length))
+        if view.textStorage?.isEqual(to: result) == false { view.textStorage?.setAttributedString(result) }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+        guard let layout = nsView.layoutManager, let container = nsView.textContainer else { return nil }
+        layout.ensureLayout(for: container)
+        let size = layout.usedRect(for: container).size
+        return CGSize(width: ceil(size.width), height: ceil(size.height + 2 * nsView.textContainerInset.height))
     }
 }

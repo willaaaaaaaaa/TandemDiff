@@ -304,9 +304,10 @@ struct TextNativeView: NSViewRepresentable {
         scroll.drawsBackground = true
         scroll.backgroundColor = .textBackgroundColor
         let storage = NSTextStorage()
-        let layout = NSLayoutManager()
+        let layout = InlineSeparatorLayout()
         layout.allowsNonContiguousLayout = true
         storage.addLayoutManager(layout)
+        storage.delegate = layout
         let container = NSTextContainer(size: NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = false
         container.heightTracksTextView = false
@@ -328,7 +329,7 @@ struct TextNativeView: NSViewRepresentable {
         editor.maxSize = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
         editor.minSize = .zero
         editor.textContainerInset = NSSize(width: 8, height: 10)
-        editor.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        editor.font = InlineSeparatorLayout.font
         editor.backgroundColor = .textBackgroundColor
         editor.textColor = .textColor
         let paragraph = NSMutableParagraphStyle()

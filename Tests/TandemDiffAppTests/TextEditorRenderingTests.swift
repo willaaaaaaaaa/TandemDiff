@@ -135,6 +135,186 @@ final class TextEditorRenderingTests: XCTestCase {
         }
     }
 
+    func testInlineSeparatorDisplayFindPasteTransferAndSavePreserveRawText() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let left = root.appendingPathComponent("left.txt"), right = root.appendingPathComponent("right.txt")
+        let first = "🧭\u{0085}A\u{2028}B\u{2029}C ␤↵¶", end = "\r\nnext\rlast"
+        let leftRaw = first + end, rightRaw = "old" + end
+        try Data(leftRaw.utf8).write(to: left)
+        try TextKind.utf16BE.encode(rightRaw).write(to: right)
+        let model = TextSessionModel(left: left, right: right, writer: FileWriter())
+        for _ in 0..<200 where !model.canTransfer { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.canTransfer, model.status)
+        let host = NSHostingView(rootView: HStack {
+            TextNativeView(model: model, side: .left)
+            TextNativeView(model: model, side: .right)
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let source = try XCTUnwrap(host.textEditor(where: { $0.string == first + "\nnext\nlast" }))
+        let destination = try XCTUnwrap(host.textEditor(where: { $0.string == "old\nnext\nlast" }))
+        XCTAssertEqual(try visualLineStarts(source), [0, first.utf16.count + 1, first.utf16.count + 6])
+        XCTAssertEqual(try visualLineStarts(destination).count, 3)
+
+        XCTAssertTrue(window.makeFirstResponder(source))
+        model.term = "\u{2028}"
+        model.find()
+        let match = NSRange(location: 4, length: 1)
+        XCTAssertEqual(source.selectedRange(), match)
+        XCTAssertEqual(source.accessibilitySelectedText(), "\u{2028}")
+        XCTAssertEqual(source.accessibilityString(for: match), "\u{2028}")
+        XCTAssertEqual(source.accessibilityAttributedString(for: match)?.string, "\u{2028}")
+        XCTAssertEqual(source.accessibilityValue(), first + "\nnext\nlast")
+        source.setSelectedRange(NSRange(location: 0, length: first.utf16.count + 1))
+        XCTAssertEqual(source.accessibilitySelectedText(), first + "\n")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(source.writeSelection(to: board, types: source.writablePasteboardTypes), "\(source.writablePasteboardTypes)")
+        XCTAssertEqual(board.string(forType: .string) ?? board.string(forType: .init("NSStringPboardType")), first + "\n")
+
+        destination.setSelectedRange(NSRange(location: 0, length: 4))
+        _ = destination.readSelection(from: board)
+        XCTAssertEqual(model.pane(.right).buffer.content.string, leftRaw)
+        model.history(.right, redo: false)
+        XCTAssertEqual(model.pane(.right).buffer.content.string, rightRaw)
+        for _ in 0..<200 where !model.canTransfer { try await Task.sleep(for: .milliseconds(10)) }
+        model.go(0)
+        model.apply(from: .left)
+        XCTAssertEqual(model.pane(.right).buffer.content.string, leftRaw)
+        model.history(.right, redo: false)
+        XCTAssertEqual(model.pane(.right).buffer.content.string, rightRaw)
+        model.history(.right, redo: true)
+        XCTAssertEqual(model.pane(.right).buffer.content.string, leftRaw)
+
+        let saved = await model.save(.right)
+        XCTAssertTrue(saved, model.status)
+        XCTAssertEqual(try Data(contentsOf: left), Data(leftRaw.utf8))
+        XCTAssertEqual(try Data(contentsOf: right), try TextKind.utf16BE.encode(leftRaw))
+    }
+
+    func testConsecutiveSeparatorsAndSeparatorsBeforeJoinersEachDrawAMarker() async throws {
+        _ = NSApplication.shared
+        let source = "A\u{0085}\u{0085}B\u{2028}\u{2028}C\u{2029}\u{2029}D\u{2028}\u{200D}E\u{2029}\u{200D}F"
+        let visible = "A␤␤B↵↵C¶¶D↵\u{200D}E¶\u{200D}F"
+        let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: source))
+        XCTAssertTrue(model.edit(.right, raw: NSRange(), replacement: visible))
+        for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
+        let host = NSHostingView(rootView: HStack {
+            TextNativeView(model: model, side: .left)
+            TextNativeView(model: model, side: .right)
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let text = try XCTUnwrap(host.textEditor(where: { $0.string == source }))
+        let literal = try XCTUnwrap(host.textEditor(where: { $0.string == visible }))
+        let layout = try XCTUnwrap(text.layoutManager), reference = try XCTUnwrap(literal.layoutManager)
+        for showWhitespace in [false, true] {
+            layout.showsInvisibleCharacters = showWhitespace
+            reference.showsInvisibleCharacters = showWhitespace
+            XCTAssertEqual(try visualLineStarts(text), [0])
+            XCTAssertEqual(try visualLineStarts(literal), [0])
+            for (offset, codeUnit) in source.utf16.enumerated() where codeUnit != 0x200D {
+                let glyph = layout.glyphIndexForCharacter(at: offset)
+                let expected = reference.glyphIndexForCharacter(at: offset)
+                XCTAssertEqual(layout.cgGlyph(at: glyph), reference.cgGlyph(at: expected), "Character \(offset)")
+                XCTAssertEqual(layout.location(forGlyphAt: glyph).x, reference.location(forGlyphAt: expected).x, accuracy: 0.5, "Character \(offset)")
+            }
+        }
+    }
+
+    func testInlineSeparatorDetailsHighlightAndCopyOriginalCharacters() async throws {
+        _ = NSApplication.shared
+        let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        let source = "🧭\u{0085}A\u{2028}\u{FE0F}B\u{2029}\u{0301}C"
+        let target = "🧭\u{0085}X\u{2028}\u{FE0F}B\u{2028}\u{0301}D"
+        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: source))
+        XCTAssertTrue(model.edit(.right, raw: NSRange(), replacement: target))
+        for _ in 0..<200 where !model.canTransfer { try await Task.sleep(for: .milliseconds(10)) }
+        let library = SessionLibrary(storageURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let workspace = Workspace(registry: EditRegistry(), library: library)
+        let host = NSHostingView(rootView: TextSessionView(model: model, workspace: workspace))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 380), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let detail = try XCTUnwrap(host.textEditor(where: { !$0.isEditable && $0.string == source }))
+        XCTAssertEqual(try visualLineStarts(detail), [0])
+        let layout = try XCTUnwrap(detail.layoutManager)
+        let separator = (source as NSString).range(of: "\u{2028}", options: .literal).location
+        let marker = layout.glyphIndexForCharacter(at: separator)
+        let next = layout.glyphIndexForCharacter(at: separator + 2)
+        XCTAssertGreaterThan(layout.location(forGlyphAt: next).x, layout.location(forGlyphAt: marker).x)
+        let storage = try XCTUnwrap(detail.textStorage)
+        for character in ["A", "\u{2029}", "C"] {
+            let range = (source as NSString).range(of: character, options: .literal)
+            XCTAssertNotNil(storage.attribute(.backgroundColor, at: range.location, effectiveRange: nil), character)
+        }
+        XCTAssertNil(storage.attribute(.backgroundColor, at: (source as NSString).range(of: "B").location, effectiveRange: nil))
+        detail.setSelectedRange(NSRange(location: 0, length: source.utf16.count))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(detail.writeSelection(to: board, types: detail.writablePasteboardTypes))
+        XCTAssertEqual(board.string(forType: .string), source)
+    }
+
+    func testMarkedTextCanInsertAndReplaceLiteralMarkerGlyphsNextToSeparators() async throws {
+        _ = NSApplication.shared
+        let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: "A\u{2028}B"))
+        for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
+        let host = NSHostingView(rootView: TextNativeView(model: model, side: .left))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(host.textEditor())
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        let markedCaret = NSRange(location: 1, length: 0)
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
+        XCTAssertEqual(editor.accessibilityValue(), "A↵\u{2028}B")
+        editor.insertText("↵", replacementRange: implicit)
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵\u{2028}B")
+        editor.setSelectedRange(NSRange(location: 2, length: 1))
+        editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
+        editor.insertText("↵", replacementRange: implicit)
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A↵↵B")
+    }
+
+    func testNativeTextTransformationsNeverTurnSeparatorsIntoLiteralMarkers() async throws {
+        _ = NSApplication.shared
+        let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        XCTAssertTrue(model.edit(.left, raw: NSRange(), replacement: "a\u{0085}b↵c"))
+        for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
+        let host = NSHostingView(rootView: TextNativeView(model: model, side: .left))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(host.textEditor())
+        editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+        editor.uppercaseWord(nil)
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "A\u{0085}B↵C")
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.transpose(nil)
+        XCTAssertTrue(model.pane(.left).buffer.content.string.unicodeScalars.contains("\u{0085}"))
+        XCTAssertFalse(model.pane(.left).buffer.content.string.contains("␤"))
+        XCTAssertEqual(editor.string, model.pane(.left).buffer.content.string)
+    }
+
+    private func visualLineStarts(_ editor: NSTextView) throws -> [Int] {
+        let layout = try XCTUnwrap(editor.layoutManager), container = try XCTUnwrap(editor.textContainer)
+        layout.ensureLayout(for: container)
+        var starts = [Int]()
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, range, _ in
+            starts.append(layout.characterIndexForGlyph(at: range.location))
+        }
+        return starts
+    }
+
     func testHunkArrowsFollowScrolledRowsAndApplyAnUnselectedBlock() async throws {
         _ = NSApplication.shared
         let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())

@@ -24,17 +24,19 @@ Open a changed file directly from the folder view. In the example below, the the
 
 ![Two versions of site.toml with inline highlights, an added setting, and arrows for copying each difference](docs/screenshots/files.png)
 
-Click the arrow beside a difference to copy that block into the opposite pane. An arrow beside an empty block removes the corresponding lines from the other pane. You can undo the change or edit the text directly. Press Command-S to save the pane you just changed, or use the Save button beside either file path. By default, **Esc** takes you back to the selected folder row. To compare snippets, open a blank **Text Compare** session and paste into both panes.
+Click the arrow beside a difference to copy that block into the opposite pane. An arrow beside an empty block removes the corresponding lines from the other pane. You can undo the change or edit the text directly. Press Command-S to save the active pane. A transfer moves focus to its destination. You can also use the Save button beside either file path. By default, **Esc** takes you back to the selected folder row. To compare snippets, open a blank **Text Compare** session and paste into both panes.
+
+Use **File → Save Active File As…** to change a file’s encoding. Choose the same path and the new encoding to convert the file in place. Later saves use the new encoding. The editor shows the Unicode characters NEXT LINE, LINE SEPARATOR, and PARAGRAPH SEPARATOR as `␤`, `↵`, and `¶`. Copying or saving keeps the original characters.
 
 ## Build from source
 
-To skip building, download the latest Universal build from [GitHub Releases](https://github.com/willaaaaaaaaa/TandemDiff/releases/latest). To build from source, use a Mac with Xcode and the macOS SDK. The package declares Swift tools 5.10. Run this command from the root of the checkout.
+The instructions and screenshots above describe the current source. To use a packaged version, download the Universal app and check its [release notes](https://github.com/willaaaaaaaaa/TandemDiff/releases/latest) for the features in that version. To build from source, use a Mac with Xcode and the macOS SDK. The package declares Swift tools 5.10. Run this command from the root of the checkout.
 
 ```sh
 ./script/build_and_run.sh
 ```
 
-The script builds the app, installs it as `/Applications/TandemDiff.app`, and opens it. The Mac keeps only that one copy. To run the tests or build a Universal app without launching it, use the following commands. `--build-only` writes `dist/TandemDiff.app` for packaging.
+The script builds the app, installs it as `/Applications/TandemDiff.app`, and opens it. The script also removes this checkout’s previous `dist/TandemDiff.app`. To run the tests or build a Universal app without launching it, use the following commands. `--build-only` writes `dist/TandemDiff.app` for packaging.
 
 ```sh
 swift test

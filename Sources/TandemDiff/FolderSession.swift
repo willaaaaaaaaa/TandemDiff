@@ -436,7 +436,7 @@ final class FolderSession: ObservableObject {
         var totals: [FolderState: Int] = [:]
         func count(_ rows: [FolderEntry]) {
             for row in rows {
-                if row.children.isEmpty || row.state == .excluded || row.state == .error {
+                if row.children.isEmpty || row.state == .excluded {
                     totals[row.state, default: 0] += 1
                 }
                 if row.isUnexamined && (row.state == .leftOnly || row.state == .rightOnly) {
@@ -948,9 +948,10 @@ final class FolderSession: ObservableObject {
         let filter = filter
         let modelSelection = selection
         let selection = sourceIDs.intersection(self.rows.map(\.id))
-        let selected = allEntries.filter { selection.contains($0.id) }
+        let entries = allEntries
+        let selected = entries.filter { selection.contains($0.id) }
         let targets = selected.filter(\.isDirectory).map { Data(($0.path + "/").utf8) }
-        let picked = allEntries.filter { entry in
+        let picked = entries.filter { entry in
             if selection.contains(entry.id) { return true }
             return targets.contains { entry.id.starts(with: $0) }
         }
@@ -1056,7 +1057,7 @@ final class FolderSession: ObservableObject {
                 let failed = preview.filter { $0.action == .failed || $0.action == .blocked }.count
                 log(copyDirection.diagnostic.appending(.init("\(changed.count) copied, \(failed) failed or blocked", "已复制 \(changed.count) 项，失败或受阻 \(failed) 项"), separator: " · "))
                 previewIsResult = true
-                for url in changed { registry.diskChanged(url) }
+                registry.diskChanged(changed)
                 copying = false
                 refresh()
             }
@@ -1087,8 +1088,9 @@ final class FolderSession: ObservableObject {
         }
     }
 
-    func diskChanged(_ target: URL) {
+    func diskChanged(_ urls: [URL]) {
         guard !copying else { return }
-        if [left, right].compactMap({ $0 }).contains(where: { target.path.hasPrefix($0.path + "/") }) { refresh() }
+        let prefixes = [left, right].compactMap { $0.map { $0.path + "/" } }
+        if urls.contains(where: { url in prefixes.contains(where: url.path.hasPrefix) }) { refresh() }
     }
 }

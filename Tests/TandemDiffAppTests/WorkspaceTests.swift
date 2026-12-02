@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import TandemDiff
@@ -187,6 +188,67 @@ final class WorkspaceTests: XCTestCase {
         await commit()
         XCTAssertFalse(one.isDirty)
         XCTAssertFalse(two.isDirty)
+    }
+
+    func testReopeningAClosedTextTabCanEditAndSaveWhileTheOldModelIsRetained() async throws {
+        let base = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = base.appendingPathComponent("draft.txt")
+        try Data("draft".utf8).write(to: file)
+        let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: base.appendingPathComponent("sessions.json")))
+        workspace.makeText(left: file)
+        guard let first = workspace.current, case .text(let closed) = first.payload else { return XCTFail("Missing original editor") }
+        for _ in 0..<200 where !closed.canChangeFiles { try await Task.sleep(for: .milliseconds(10)) }
+        let recent = try XCTUnwrap(workspace.library.records.first)
+        let range = NSRange(location: 0, length: 5)
+        XCTAssertTrue(closed.edit(.left, raw: range, replacement: "unsaved"))
+        closed.promptUnsaved = { _, _ in .alertThirdButtonReturn }
+        await workspace.close(first.id)
+        XCTAssertEqual(workspace.active, first.id)
+        XCTAssertTrue(closed.editable(.left))
+
+        closed.promptUnsaved = { _, _ in .alertSecondButtonReturn }
+        await workspace.close(first.id)
+        XCTAssertNil(workspace.current)
+        XCTAssertEqual(try Data(contentsOf: file), Data("draft".utf8))
+
+        workspace.open(recent)
+        guard case .text(let reopened)? = workspace.current?.payload else { return XCTFail("Missing reopened editor") }
+        for _ in 0..<200 where !reopened.canChangeFiles { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(closed.editable(.left))
+        XCTAssertTrue(reopened.edit(.left, raw: range, replacement: "reopened"))
+        let saved = await reopened.save(.left)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try Data(contentsOf: file), Data("reopened".utf8))
+    }
+
+    func testReopeningARecentSessionAfterItsWindowClosesCanEditInTheNewWindow() async throws {
+        _ = NSApplication.shared
+        let base = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = base.appendingPathComponent("draft.txt")
+        try Data("draft".utf8).write(to: file)
+        let library = SessionLibrary(storageURL: base.appendingPathComponent("sessions.json"))
+        let registry = EditRegistry()
+        let first = Workspace(registry: registry, library: library)
+        first.makeText(left: file)
+        guard case .text(let closed)? = first.current?.payload else { return XCTFail("Missing original editor") }
+        for _ in 0..<200 where !closed.canChangeFiles { try await Task.sleep(for: .milliseconds(10)) }
+        let recent = try XCTUnwrap(library.records.first)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let windowGuard = WindowGuard(workspace: first)
+        window.delegate = windowGuard
+        window.close()
+
+        let second = Workspace(registry: registry, library: library)
+        second.open(recent)
+        guard case .text(let reopened)? = second.current?.payload else { return XCTFail("Missing reopened editor") }
+        for _ in 0..<200 where !reopened.canChangeFiles { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(closed.editable(.left))
+        XCTAssertTrue(reopened.edit(.left, raw: NSRange(location: 0, length: 5), replacement: "reopened"))
     }
 
     func testNamedFolderSnapshotRestoresRulesAndSelection() async throws {

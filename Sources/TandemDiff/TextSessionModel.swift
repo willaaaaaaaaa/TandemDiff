@@ -30,7 +30,8 @@ final class TextPane {
     var root: URL?
     var missing: Bool
     let inspectionOnly: Bool
-    var busy = false
+    var isLoading = false
+    var busy: Bool { isLoading || savingURL != nil }
     var openingURL: URL?
     var savingURL: URL?
     var error: DiagnosticText?
@@ -148,7 +149,7 @@ final class TextSessionModel: ObservableObject {
         panes = [TextPane(url: left, missing: leftMissing, inspectionOnly: leftReadOnly), TextPane(url: right, missing: rightMissing, inspectionOnly: rightReadOnly)]
         settings.inheritedGuard = inheritedGuard
         let initialSides = TextSide.allCases.filter { pane($0).url != nil }
-        for side in initialSides { pane(side).busy = true }
+        for side in initialSides { pane(side).isLoading = true }
         if let left, let right { equivalentPanes = same(left, right) }
         Task { await loadInitial(initialSides, versions: initialVersions) }
     }
@@ -171,10 +172,10 @@ final class TextSessionModel: ObservableObject {
     private func load(_ side: TextSide, expectedVersion: FileVersion? = nil) async {
         let p = pane(side)
         guard let url = p.url else { return }
-        p.busy = true
+        p.isLoading = true
         objectWillChange.send()
         defer {
-            p.busy = false
+            p.isLoading = false
             objectWillChange.send()
         }
         do {
@@ -311,7 +312,7 @@ final class TextSessionModel: ObservableObject {
         generation += 1
         job?.cancel()
         characterDetails = nil; hunks = []; hiddenCount = 0
-        guard composing.isEmpty && !panes.contains(where: { $0.busy || $0.error != nil }) else { aligning = false; return }
+        guard composing.isEmpty && !panes.contains(where: { $0.isLoading || $0.error != nil }) else { aligning = false; return }
         let id = generation
         let left = pane(.left).buffer.content, right = pane(.right).buffer.content
         var options = TextComparisonOptions()
@@ -459,7 +460,10 @@ final class TextSessionModel: ObservableObject {
         do {
             let p = pane(side)
             if redo { try p.buffer.redo() } else { try p.buffer.undo() }
-            p.selection = NSRange(location: min(p.selection?.location ?? 0, p.buffer.content.utf16Count), length: 0)
+            let text = p.buffer.content.string as NSString
+            var caret = min(p.selection?.location ?? 0, text.length)
+            if caret < text.length && UTF16.isTrailSurrogate(text.character(at: caret)) { caret -= 1 }
+            p.selection = NSRange(location: caret, length: 0)
             edited(side)
         } catch { statusMessage = error.comparisonDiagnostic }
     }
@@ -673,7 +677,7 @@ final class TextSessionModel: ObservableObject {
             if p.buffer.isDirty || p.busy || p.openingURL != nil || closeReservation != nil || !composing.isEmpty {
                 statusMessage = .init("Disk contents changed. Reload or save to another file.", "磁盘内容已更改。请重新载入或另存为其他文件。")
             } else {
-                p.busy = true
+                p.isLoading = true
                 if p.missing, (try? FileVersion.read(url)) != nil { p.missing = false }
                 objectWillChange.send()
                 Task { await load(side); compare() }
@@ -682,26 +686,26 @@ final class TextSessionModel: ObservableObject {
     }
 
     @discardableResult
-    func save(_ side: TextSide, asNew: Bool = false, forResolution: Bool = false) async -> Bool {
+    func save(_ side: TextSide, asNew: Bool = false, forResolution: Bool = false,
+              chooseDestination: @MainActor (TextSide, URL?, TextKind) -> (url: URL, format: TextKind)? = TextSavePanel.choose) async -> Bool {
         let p = pane(side)
         guard editable(side, forResolution: forResolution), composing.isEmpty else { return false }
-        var output = p.url, format = p.buffer.format
-        let panelRequested = asNew || output == nil
-        if panelRequested {
-            guard let destination = TextSavePanel.choose(for: side, source: output, format: format) else { return false }
-            output = destination.url
-            format = destination.format
+        let chosen: URL, format: TextKind
+        if let source = p.url, !asNew {
+            chosen = source
+            format = p.buffer.format
+        } else {
+            guard let destination = chooseDestination(side, p.url, p.buffer.format) else { return false }
+            (chosen, format) = destination
         }
-        guard let chosen = output else { return false }
         let original = same(p.url, chosen)
         let url = original ? (p.url ?? chosen) : chosen
-        if original { format = p.buffer.format }
         guard !binds(pane(side.other), url), !same(p.openingURL, url), p.url.map(mayWrite) ?? true, mayWrite(url), (original || mayBind(url)) else {
             statusMessage = .init("Another pane owns this destination. Choose another file.", "其他窗格正在使用此目标。请选择其他文件。")
             return false
         }
-        p.busy = true; p.savingURL = url; objectWillChange.send()
-        defer { p.busy = false; p.savingURL = nil; objectWillChange.send() }
+        p.savingURL = url; objectWillChange.send()
+        defer { p.savingURL = nil; objectWillChange.send() }
         do {
             let bytes = try p.buffer.encoded(as: format)
             try LocalAccess.validate(url)

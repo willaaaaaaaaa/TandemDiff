@@ -28,7 +28,7 @@ public struct FolderEntry: Sendable, Identifiable {
         if !isDirectory && (state == .leftOnly || state == .rightOnly) {
             return leftText == nil && rightText == nil
         }
-        return isDirectory && children.isEmpty && coverage.unresolved > 0
+        return isDirectory && children.isEmpty && (coverage.skipped > 0 || coverage.unresolved > 0)
     }
     fileprivate var coverage = FolderCoverage()
 
@@ -293,7 +293,9 @@ public enum FolderScanner {
                 row.rightText = nil
                 switch error {
                 case .stale: row.state = .error
-                case .unsupported: row.state = presence ?? .notCompared
+                case .unsupported:
+                    row.state = presence ?? .notCompared
+                    row.coverage.skipped = 1
                 case .system(_, ENOENT): row.state = .error
                 case .system:
                     row.state = presence ?? .error
@@ -322,8 +324,8 @@ public enum FolderScanner {
                 case .different, .conflict: row.coverage.changed = 1
                 case .leftOnly, .rightOnly:
                     row.coverage.changed = 1
-                    if row.coverage.unresolved == 0 && row.leftText == nil && row.rightText == nil && !row.reason.isEmpty { row.coverage.skipped = 1 }
-                case .error, .pending: row.coverage.unresolved = 1
+                    if !row.isDirectory && row.coverage.unresolved == 0 && row.leftText == nil && row.rightText == nil { row.coverage.skipped = 1 }
+                case .error, .pending: row.coverage = FolderCoverage(unresolved: 1)
                 case .notCompared: row.coverage.skipped = 1
                 default: break
                 }
