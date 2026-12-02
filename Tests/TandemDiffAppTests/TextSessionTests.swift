@@ -178,6 +178,148 @@ final class TextSessionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: right), Data(expected.utf8))
     }
 
+    func testSaveAsAtBoundPathUsesSelectedEncodingForCleanText() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let left = directory.appendingPathComponent("left.txt"), right = directory.appendingPathComponent("right.txt")
+        let text = "A\r\n中"
+        let untouched = Data("other\n".utf8)
+        try Data(text.utf8).write(to: left)
+        try untouched.write(to: right)
+        let session = TextSessionModel(left: left, right: right, writer: FileWriter())
+        try await waitUntil { session.canTransfer }
+
+        let choices: [(TextKind, Data)] = [
+            (.utf8BOM, Data([0xef, 0xbb, 0xbf]) + Data(text.utf8)),
+            (.utf16LE, Data([0xff, 0xfe, 0x41, 0, 0x0d, 0, 0x0a, 0, 0x2d, 0x4e])),
+            (.utf16BE, Data([0xfe, 0xff, 0, 0x41, 0, 0x0d, 0, 0x0a, 0x4e, 0x2d])),
+            (.utf8, Data(text.utf8))
+        ]
+        var previous: TextKind = .utf8
+        for (kind, bytes) in choices {
+            XCTAssertFalse(session.pane(.left).buffer.isDirty)
+            let saved = await session.save(.left, asNew: true) { side, source, format in
+                XCTAssertEqual(side, .left)
+                XCTAssertEqual(source, left)
+                XCTAssertEqual(format, previous)
+                return (left, kind)
+            }
+            XCTAssertTrue(saved)
+            XCTAssertEqual(session.leftURL, left)
+            XCTAssertEqual(session.pane(.left).buffer.format, kind)
+            XCTAssertEqual(session.pane(.left).buffer.content.string, text)
+            XCTAssertEqual(try Data(contentsOf: left), bytes)
+            XCTAssertEqual(try Data(contentsOf: right), untouched)
+            previous = kind
+        }
+        XCTAssertFalse(session.pane(.left).buffer.isDirty)
+    }
+
+    func testSaveAsAtBoundPathPreservesUndoAndSubsequentSaveEncoding() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("text.txt")
+        try Data("A".utf8).write(to: file)
+        let session = TextSessionModel(left: nil, right: file, writer: FileWriter())
+        try await waitUntil { session.canTransfer }
+        XCTAssertTrue(session.edit(.right, raw: NSRange(location: 1, length: 0), replacement: "中"))
+
+        let converted = await session.save(.right, asNew: true) { _, _, _ in (file, .utf16LE) }
+        XCTAssertTrue(converted)
+        XCTAssertEqual(try Data(contentsOf: file), Data([0xff, 0xfe, 0x41, 0, 0x2d, 0x4e]))
+        XCTAssertFalse(session.pane(.right).buffer.isDirty)
+        session.history(.right, redo: false)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, "A")
+        XCTAssertTrue(session.pane(.right).buffer.isDirty)
+
+        let saved = await session.save(.right) { _, _, _ in
+            XCTFail("Saving a bound file should use its current encoding without opening the panel")
+            return nil
+        }
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try Data(contentsOf: file), Data([0xff, 0xfe, 0x41, 0]))
+        session.history(.right, redo: true)
+        XCTAssertEqual(session.pane(.right).buffer.content.string, "A中")
+        XCTAssertEqual(session.pane(.right).buffer.format, .utf16LE)
+    }
+
+    func testCancelledProtectedAndStaleSaveAsLeaveBoundFilesAndDraftIntact() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let left = directory.appendingPathComponent("left.txt"), right = directory.appendingPathComponent("right.txt")
+        let original = Data("left".utf8), untouched = Data("right".utf8)
+        try original.write(to: left)
+        try untouched.write(to: right)
+        let session = TextSessionModel(left: left, right: right, writer: FileWriter())
+        try await waitUntil { session.canTransfer }
+        XCTAssertTrue(session.edit(.left, raw: .init(), replacement: "draft "))
+
+        let cancelled = await session.save(.left, asNew: true) { _, _, _ in nil }
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(try Data(contentsOf: left), original)
+        session.mayWrite = { $0 != left }
+        let protected = await session.save(.left, asNew: true) { _, _, _ in (left, .utf8BOM) }
+        XCTAssertFalse(protected)
+        XCTAssertEqual(try Data(contentsOf: left), original)
+        session.mayWrite = { _ in true }
+        let external = Data("external change".utf8)
+        try external.write(to: left, options: .atomic)
+        let stale = await session.save(.left, asNew: true) { _, _, _ in (left, .utf16BE) }
+        XCTAssertFalse(stale)
+        XCTAssertEqual(try Data(contentsOf: left), external)
+        XCTAssertEqual(try Data(contentsOf: right), untouched)
+        XCTAssertEqual(session.leftURL, left)
+        XCTAssertEqual(session.pane(.left).buffer.format, .utf8)
+        XCTAssertEqual(session.pane(.left).buffer.content.string, "draft left")
+        XCTAssertTrue(session.pane(.left).buffer.isDirty)
+    }
+
+    func testEditingOppositePaneDuringSaveKeepsTheComparisonAvailable() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let left = directory.appendingPathComponent("left.txt"), right = directory.appendingPathComponent("right.txt")
+        try Data("left".utf8).write(to: left)
+        try Data("right".utf8).write(to: right)
+        var editOpposite: () -> Void = {}
+        let session = TextSessionModel(left: left, right: right, writer: FileWriter()) { _ in editOpposite() }
+        editOpposite = { [weak session] in
+            guard let session else { return }
+            XCTAssertFalse(session.editable(.left))
+            XCTAssertFalse(session.canTransfer)
+            XCTAssertTrue(session.edit(.right, raw: NSRange(), replacement: "draft "))
+        }
+        try await waitUntil { session.canTransfer }
+        XCTAssertTrue(session.edit(.left, raw: NSRange(), replacement: "saved "))
+        let saved = await session.save(.left)
+        XCTAssertTrue(saved)
+        try await waitUntil { session.canTransfer }
+        XCTAssertEqual(session.hunks, [0..<1])
+        XCTAssertEqual(session.pane(.right).buffer.content.string, "draft right")
+        XCTAssertTrue(session.pane(.right).buffer.isDirty)
+        XCTAssertEqual(try Data(contentsOf: left), Data("saved left".utf8))
+        XCTAssertEqual(try Data(contentsOf: right), Data("right".utf8))
+    }
+
+    func testInsertSelectedTextAfterUndoPreservesRestoredEmoji() async throws {
+        let session = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        XCTAssertTrue(session.edit(.left, raw: NSRange(), replacement: "copy"))
+        XCTAssertTrue(session.edit(.right, raw: NSRange(), replacement: "😀"))
+        XCTAssertTrue(session.edit(.right, raw: NSRange(location: 0, length: 2), replacement: "x"))
+        session.history(.right, redo: false)
+        try await waitUntil { session.canTransfer }
+        session.select(.left, display: NSRange(location: 0, length: 4), multiple: false, updateFocus: true)
+        session.insertSelection(from: .left)
+        XCTAssertEqual(try session.pane(.right).buffer.encoded(), Data("copy😀".utf8))
+        session.history(.right, redo: false)
+        XCTAssertEqual(try session.pane(.right).buffer.encoded(), Data("😀".utf8))
+        session.history(.right, redo: true)
+        XCTAssertEqual(try session.pane(.right).buffer.encoded(), Data("copy😀".utf8))
+    }
+
     func testOneSidedHunkTransfersRespectTheCurrentProjectionAndProtection() async throws {
         let session = TextSessionModel(left: nil, right: nil, writer: FileWriter())
         let left = "start\nleft only\nanchor\n"

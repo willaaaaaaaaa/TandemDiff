@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import TandemDiffCore
 import SwiftUI
 
@@ -304,41 +305,39 @@ final class SessionLibrary: ObservableObject {
 final class EditRegistry {
     private struct WeakEditor {
         weak var model: TextSessionModel?
-        var id: UUID
     }
 
     let writer = FileWriter()
     private var editors: [UUID: WeakEditor] = [:]
     private struct CopyPath { let url: URL; let version: FileVersion? }
     private var applyingCopy: [CopyPath] = []
-    private let updates = NotificationCenter()
+    private let updates = PassthroughSubject<[URL], Never>()
 
     func register(_ model: TextSessionModel, id: UUID, writable: @escaping () -> Bool) {
         editors = editors.filter { $0.value.model != nil }
-        editors[id] = WeakEditor(model: model, id: id)
-        model.mayEdit = { [weak self] url in
-            writable() && self?.copyInProgress(url) == false
+        editors[id] = WeakEditor(model: model)
+        let mayEdit: (URL) -> Bool = { [weak self, weak model] url in
+            guard let self, let model, self.editors[id]?.model === model else { return false }
+            return writable() && !self.copyInProgress(url)
         }
-        model.mayBind = { [weak self] url in
-            guard let self else { return false }
-            return writable() && !self.copyInProgress(url) && !self.hasBinding(url, excluding: id)
+        let mayWrite: (URL) -> Bool = { [weak self] url in
+            mayEdit(url) && self?.hasBinding(url, excluding: id) == false
         }
-        model.mayWrite = { [weak self] url in
-            guard let self else { return false }
-            return writable() && !self.copyInProgress(url) && !self.hasBinding(url, excluding: id)
-        }
+        model.mayEdit = mayEdit
+        model.mayBind = mayWrite
+        model.mayWrite = mayWrite
+    }
+
+    func unregister(_ model: TextSessionModel, id: UUID) {
+        if editors[id]?.model === model { editors.removeValue(forKey: id) }
     }
 
     func hasBinding(_ url: URL, excluding id: UUID? = nil) -> Bool {
-        editors.values.contains { $0.id != id && $0.model?.hasWritableBinding(url) == true }
+        editors.contains { $0.key != id && $0.value.model?.hasWritableBinding(url) == true }
     }
 
     func isDirty(_ url: URL) -> Bool {
         editors.values.contains { $0.model?.isDirty(at: url) == true }
-    }
-
-    func children(of ids: Set<UUID>) -> [TextSessionModel] {
-        ids.compactMap { editors[$0]?.model }
     }
 
     func copyStarted(_ paths: Set<URL>) {
@@ -358,18 +357,17 @@ final class EditRegistry {
         return applyingCopy.contains { $0.version?.device == version.device && $0.version?.inode == version.inode }
     }
 
-    func diskChanged(_ url: URL, excluding id: UUID? = nil) {
-        for editor in editors.values where editor.id != id {
-            editor.model?.diskChanged(url)
+    func diskChanged(_ urls: [URL], excluding id: UUID? = nil) {
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            for (key, editor) in editors where key != id {
+                editor.model?.diskChanged(url)
+            }
         }
-        updates.post(name: .tandemDiffDiskChange, object: url)
+        updates.send(urls)
     }
 
-    func changes() -> NotificationCenter.Publisher { updates.publisher(for: .tandemDiffDiskChange) }
-}
-
-extension Notification.Name {
-    static let tandemDiffDiskChange = Notification.Name("TandemDiff.diskChange")
+    func changes() -> AnyPublisher<[URL], Never> { updates.eraseToAnyPublisher() }
 }
 
 @MainActor
@@ -530,7 +528,7 @@ final class Workspace: ObservableObject {
             leftReadOnly: leftDuplicate || permanentInspection, rightReadOnly: rightDuplicate || permanentInspection,
             inheritedGuard: inheritedGuard, initialVersions: initialVersions, writer: registry.writer
         ) { [weak self] url in
-            self?.registry.diskChanged(url, excluding: id)
+            self?.registry.diskChanged([url], excluding: id)
             self?.remember(id)
             self?.objectWillChange.send()
         }
@@ -594,6 +592,7 @@ final class Workspace: ObservableObject {
         switch tab.payload {
         case .text(let text):
             guard await text.canClose() else { return }
+            registry.unregister(text, id: id)
         case .folders(let folder):
             await folder.close()
         }
@@ -617,6 +616,12 @@ final class Workspace: ObservableObject {
             for tab in snapshot {
                 if case .folders(let folder) = tab.payload { await folder.close() }
             }
+        }
+    }
+
+    func releaseTextBindings() {
+        for tab in tabs {
+            if case .text(let text) = tab.payload { registry.unregister(text, id: tab.id) }
         }
     }
 

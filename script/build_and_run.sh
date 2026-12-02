@@ -12,8 +12,6 @@ fi
 bin_dir="$(swift build -c "$configuration" ${architectures[@]+"${architectures[@]}"} --show-bin-path)"
 swift build -c "$configuration" ${architectures[@]+"${architectures[@]}"}
 
-# Stage the bundle in the system temp folder, which launchers do not index,
-# so the only app copy left on disk is the installed one.
 stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/tandemdiff-bundle.XXXXXX")"
 asset_dir="$(mktemp -d "${TMPDIR:-/tmp}/tandemdiff-icon.XXXXXX")"
 trap 'rm -rf "$stage_dir" "$asset_dir"' EXIT

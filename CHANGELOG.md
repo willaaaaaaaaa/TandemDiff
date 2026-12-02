@@ -11,11 +11,17 @@
 
 ### Changed
 
-- `script/build_and_run.sh` now installs the app it builds to `/Applications/TandemDiff.app` and opens it from there, so the Mac keeps a single app copy instead of an extra one under `dist/`. `--build-only` still writes `dist/TandemDiff.app` for packaging.
+- `script/build_and_run.sh` now installs the app to `/Applications/TandemDiff.app`, removes the previous app bundle under this checkout’s `dist/`, and opens the installed app. `--build-only` still writes `dist/TandemDiff.app` for packaging.
 
 ### Fixed
 
-- Start one comparison after TandemDiff saves or copies files. Before, a save started a second one for the file watcher and a folder copy started one more per copied file.
+- Convert an existing file to the encoding chosen in Save As when you select its original path.
+- Keep text panes aligned when a line contains Unicode NEXT LINE, LINE SEPARATOR, or PARAGRAPH SEPARATOR. The editor shows inline markers and preserves the original text when copying or saving.
+- Include one-sided file packages in the Unexamined filter and count an unreadable subtree once.
+- Keep text differences up to date when you edit one pane while the other is saving.
+- Preserve emoji and other supplementary Unicode characters when you undo or redo an edit and insert text at the restored caret.
+- Release a file’s writable binding when its tab or window closes so you can edit it immediately after reopening it.
+- Refresh affected folder tabs once for the files written by a save or batch copy. Previously, a save could trigger a duplicate comparison, and another open folder tab could restart its scan for each copied file.
 - Save edited files even when macOS assigns a different provenance attribute to their replacements.
 - Save the destination of a text transfer with Command-S immediately after applying the change.
 - Open two text files selected with Command-click while Folder Compare scans the remaining items.

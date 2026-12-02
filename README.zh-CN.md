@@ -24,17 +24,19 @@ TandemDiff 是一款原生 Mac 文件比较工具。把同一项目的两个版�
 
 ![同一份 site.toml 的两个版本，显示行内高亮、新增设置和逐段复制箭头](docs/screenshots/files.png)
 
-点击差异段旁的箭头，即可把整段复制到对侧。点击空白段旁的箭头，会移除对侧相应的行。可以撤销这次操作，也可以直接编辑文本。按 **⌘S** 保存刚修改的窗格，或点击文件路径旁的保存按钮，单独保存该侧。默认设置下，按 **Esc** 会回到刚才选中的目录行。只有两段文字时，打开空白的**文本比较**会话，把内容分别粘贴到两侧即可。
+点击差异段旁的箭头，即可把整段复制到对侧。点击空白段旁的箭头，会移除对侧相应的行。可以撤销这次操作，也可以直接编辑文本。按 **⌘S** 保存当前窗格。复制差异后，焦点会移到目标窗格。也可以点击任一文件路径旁的保存按钮，单独保存该侧。默认设置下，按 **Esc** 会回到刚才选中的目录行。只有两段文字时，打开空白的**文本比较**会话，把内容分别粘贴到两侧即可。
+
+需要转换编码时，选择**文件 → 当前文件另存为…**，选定新编码并保存到原路径。之后按 **⌘S** 会沿用新编码。编辑器用 `␤`、`↵`、`¶` 分别显示 Unicode 字符 NEXT LINE、LINE SEPARATOR 和 PARAGRAPH SEPARATOR。复制或保存时会保留原字符。
 
 ## 从源码运行
 
-不想自行构建时，可从 [GitHub Releases](https://github.com/willaaaaaaaaa/TandemDiff/releases/latest) 下载最新的通用版安装包。要从源码构建，准备一台已安装 Xcode 和 macOS SDK 的 Mac。项目声明的 Swift 工具版本是 5.10。在仓库根目录执行以下命令。
+以上操作说明和截图对应当前源码。要使用已打包的通用版，可在[发布页面](https://github.com/willaaaaaaaaa/TandemDiff/releases/latest)下载，并查看该版本的功能说明。要从源码构建，准备一台已安装 Xcode 和 macOS SDK 的 Mac。项目声明的 Swift 工具版本是 5.10。在仓库根目录执行以下命令。
 
 ```sh
 ./script/build_and_run.sh
 ```
 
-脚本会构建应用，安装为 `/Applications/TandemDiff.app` 并打开。整台 Mac 只保留这一份。需要运行测试或仅构建通用版本时，使用以下命令。`--build-only` 会把应用写到 `dist/TandemDiff.app`，供打包使用。
+脚本会构建应用，安装为 `/Applications/TandemDiff.app` 并打开。脚本还会移除当前仓库下之前构建的 `dist/TandemDiff.app`。需要运行测试或仅构建通用版本时，使用以下命令。`--build-only` 会把应用写到 `dist/TandemDiff.app`，供打包使用。
 
 ```sh
 swift test

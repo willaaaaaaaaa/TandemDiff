@@ -158,6 +158,53 @@ final class FolderSessionTests: XCTestCase {
         }
     }
 
+    func testStopKeepsPublishedRowsOnFirstScanAndExistingRowsOnRefresh() async throws {
+        try await fixture { _, left, right in
+            let names = (0..<160).map { "file-\($0).txt" }
+            for name in names { try write("left", to: name, in: left) }
+            let session = FolderSession(left: left, right: right, registry: EditRegistry(), observesFileChanges: false)
+            @MainActor func assertStoppedRows(_ expected: [String]) async {
+                let lateRows = expectation(description: "A stopped scan published more rows")
+                lateRows.isInverted = true
+                let changes = session.$entries.dropFirst().sink { _ in lateRows.fulfill() }
+                await fulfillment(of: [lateRows], timeout: 0.15)
+                changes.cancel()
+                XCTAssertEqual(session.rows.map(\.entry.path), expected)
+                XCTAssertFalse(session.scanning)
+                XCTAssertFalse(session.complete)
+            }
+
+            var published: [String] = []
+            let firstBatch = session.$entries.sink { entries in
+                guard published.isEmpty, !entries.isEmpty else { return }
+                published = entries.map(\.path)
+                session.stop()
+            }
+            session.refresh()
+            try await waitUntil { !published.isEmpty }
+            firstBatch.cancel()
+            XCTAssertLessThan(published.count, names.count)
+            await assertStoppedRows(published)
+            let firstID = try XCTUnwrap(session.rows.first?.id)
+            XCTAssertFalse(session.canPreview(ids: [firstID]))
+
+            session.refresh()
+            try await waitUntil { session.complete }
+            let full = session.rows.map(\.entry.path)
+            XCTAssertEqual(Set(full), Set(names))
+            try write("new", to: "new.txt", in: right)
+            session.refresh()
+            session.stop()
+            await assertStoppedRows(full)
+            XCTAssertFalse(session.canPreview(ids: [firstID]))
+
+            session.refresh()
+            try await waitUntil { session.complete }
+            XCTAssertEqual(Set(session.rows.map(\.entry.path)), Set(names + ["new.txt"]))
+            await session.close()
+        }
+    }
+
     func testRootReplacementRequiresNewSelection() async throws {
         try await fixture { root, left, right in
             try Data("one".utf8).write(to: left.appendingPathComponent("old"))
@@ -876,7 +923,7 @@ final class FolderSessionTests: XCTestCase {
         }
     }
 
-    func testCopyOfSeveralFilesStartsOneComparison() async throws {
+    func testCopyOfSeveralFilesStartsOneComparisonPerAffectedTab() async throws {
         try await fixture { temp, left, right in
             let contents = ["one.txt": "left one", "two.txt": "left two", "three.txt": "left three"]
             for (name, text) in contents {
@@ -886,29 +933,52 @@ final class FolderSessionTests: XCTestCase {
             let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: temp.appendingPathComponent("sessions.json")))
             workspace.makeFolders(left: left, right: right, observesFileChanges: false)
             guard case .folders(let folder)? = workspace.current?.payload else { return XCTFail("Missing folder comparison") }
-            let forwarding = viewForwarding(ofDiskChangesFrom: workspace, to: folder)
+            workspace.makeFolders(left: right, right: left, observesFileChanges: false)
+            guard case .folders(let other)? = workspace.current?.payload else { return XCTFail("Missing second folder comparison") }
+            workspace.makeFolders(left: left, observesFileChanges: false)
+            guard case .folders(let sourceBrowser)? = workspace.current?.payload else { return XCTFail("Missing source browser") }
+            workspace.makeText(left: right.appendingPathComponent("one.txt"), right: right.appendingPathComponent("two.txt"))
+            guard case .text(let editor)? = workspace.current?.payload else { return XCTFail("Missing text comparison") }
+            let forwarding = workspace.registry.changes().sink { urls in
+                for tab in workspace.tabs {
+                    if case .folders(let folder) = tab.payload { folder.diskChanged(urls) }
+                }
+            }
             defer { forwarding.cancel() }
-            try await waitUntil { folder.complete && !folder.scanning }
+            let affected = [folder, other]
+            try await waitUntil {
+                (affected + [sourceBrowser]).allSatisfy { $0.complete && !$0.scanning }
+                    && TextSide.allCases.allSatisfy { !editor.pane($0).busy }
+            }
+            XCTAssertEqual(editor.pane(.left).buffer.content.string, "right one.txt")
+            XCTAssertEqual(editor.pane(.right).buffer.content.string, "right two.txt")
             folder.selection = Set(contents.keys.map { Data($0.utf8) })
             folder.prepare(.right)
             try await waitUntil { folder.showPreview }
-            let before = folder.activity.count
+            let before = affected.map { $0.activity.count }
+            let sourceActivity = sourceBrowser.activity.map(\.id)
             folder.executeCopy()
-            try await waitUntil { folder.previewIsResult && !folder.copying && folder.complete && !folder.scanning }
-            for (name, text) in contents {
-                XCTAssertEqual(try Data(contentsOf: right.appendingPathComponent(name)), Data(text.utf8))
+            try await waitUntil {
+                folder.previewIsResult && !folder.copying && affected.allSatisfy { $0.complete && !$0.scanning }
+                    && TextSide.allCases.allSatisfy { !editor.pane($0).busy }
             }
-            let gained = folder.activity.dropFirst(before)
-            XCTAssertEqual(gained.filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
-            XCTAssertEqual(gained.filter { $0.diagnostic.english == "Comparison complete" }.count, 1)
-            await folder.close()
-        }
-    }
-
-    private func viewForwarding(ofDiskChangesFrom workspace: Workspace, to folder: FolderSession) -> AnyCancellable {
-        workspace.registry.changes().sink { event in
-            guard let url = event.object as? URL else { return }
-            folder.diskChanged(url)
+            XCTAssertEqual(editor.pane(.left).buffer.content.string, contents["one.txt"])
+            XCTAssertEqual(editor.pane(.right).buffer.content.string, contents["two.txt"])
+            XCTAssertEqual(sourceBrowser.activity.map(\.id), sourceActivity)
+            await sourceBrowser.close()
+            for (name, text) in contents {
+                for root in [left, right] {
+                    XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data(text.utf8))
+                }
+            }
+            for (session, count) in zip(affected, before) {
+                let gained = session.activity.dropFirst(count)
+                XCTAssertEqual(gained.filter { $0.diagnostic.english.hasPrefix("Comparing") }.count, 1)
+                XCTAssertEqual(gained.filter { $0.diagnostic.english == "Comparison complete" }.count, 1)
+                XCTAssertEqual(Set(session.entries.map(\.path)), Set(contents.keys))
+                XCTAssertTrue(session.entries.allSatisfy { $0.state == .identical })
+                await session.close()
+            }
         }
     }
 
@@ -924,7 +994,7 @@ final class FolderSessionTests: XCTestCase {
         folder.refresh()
         try await waitUntil { folder.complete && !folder.scanning }
         try write("edited", to: "a.txt", in: left)
-        folder.diskChanged(file)
+        folder.diskChanged([file])
         try await waitUntil { folder.complete && !folder.scanning }
         return (folder, file)
     }
@@ -1018,7 +1088,7 @@ final class FolderSessionTests: XCTestCase {
             try await waitUntil { folder.complete && !folder.scanning }
             let before = folder.activity.count
             try write("edited", to: "a.txt", in: left)
-            folder.diskChanged(file)
+            folder.diskChanged([file])
             try await waitUntil { folder.activity.dropFirst(before).contains { $0.diagnostic.english == "Comparison complete" } }
             try await Task.sleep(for: echoWindow)
             let gained = folder.activity.dropFirst(before).map { $0.diagnostic.english.hasPrefix("Comparing") ? "Comparing" : $0.diagnostic.english }
@@ -1284,6 +1354,50 @@ final class FolderSessionTests: XCTestCase {
             try await waitUntil { folder.complete }
             XCTAssertEqual(folder.counts[.leftOnly], 1)
             XCTAssertEqual(folder.counts[.conflict], 1)
+            await folder.close()
+        }
+    }
+
+    func testUnexaminedIncludesOneSidedOpaqueFoldersButOmitsEmptyFolders() async throws {
+        try await fixture { _, left, right in
+            try write("package content", to: "Example.app/Contents/readme.txt", in: left)
+            try write("nested package content", to: "nested/Second.app/Contents/readme.txt", in: left)
+            for (root, name) in [(left, "empty"), (left, "Case"), (right, "case")] {
+                try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false)
+            }
+            let folder = FolderSession(left: left, right: right, registry: EditRegistry(), observesFileChanges: false)
+            folder.refresh()
+            try await waitUntil { folder.complete }
+
+            XCTAssertEqual(folder.counts[.leftOnly], 4)
+            XCTAssertEqual(folder.counts[.rightOnly], 1)
+            XCTAssertEqual(folder.counts[.notCompared], 2)
+            folder.filter = .skipped
+            folder.setDirectoriesExpanded(true, all: true)
+            XCTAssertEqual(folder.rows.map(\.entry.path), ["Example.app", "nested", "nested/Second.app"])
+            await folder.close()
+        }
+    }
+
+    func testUnexaminedCountsUnreadableSubtreeOnce() async throws {
+        try await fixture { _, left, right in
+            let fileManager = FileManager.default
+            for root in [left, right] {
+                try write("unreadable content", to: "nested/blocked/file.txt", in: root)
+                try write("readable content", to: "nested/readable.txt", in: root)
+            }
+            let blocked = left.appendingPathComponent("nested/blocked")
+            try fileManager.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+            defer { try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path) }
+            let folder = FolderSession(left: left, right: right, registry: EditRegistry(), observesFileChanges: false)
+            folder.refresh()
+            try await waitUntil { folder.complete }
+
+            XCTAssertEqual(folder.counts[.error], 1)
+            XCTAssertEqual(folder.counts[.identical], 1)
+            folder.filter = .skipped
+            folder.setDirectoriesExpanded(true, all: true)
+            XCTAssertEqual(folder.rows.map(\.entry.path), ["nested", "nested/blocked"])
             await folder.close()
         }
     }

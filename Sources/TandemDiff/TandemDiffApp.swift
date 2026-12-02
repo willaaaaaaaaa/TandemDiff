@@ -87,10 +87,9 @@ struct WorkspaceWindow: View {
                 if case .text(let model) = tab.payload { model.refreshFoldLabels() }
             }
         }
-        .onReceive(workspace.registry.changes()) { event in
-            guard let url = event.object as? URL else { return }
+        .onReceive(workspace.registry.changes()) { urls in
             for tab in workspace.tabs {
-                if case .folders(let folder) = tab.payload { folder.diskChanged(url) }
+                if case .folders(let folder) = tab.payload { folder.diskChanged(urls) }
             }
         }
         .sheet(isPresented: Binding(get: { workspace.incoming != nil }, set: {
@@ -364,10 +363,14 @@ private struct WorkspaceCommands: Commands {
 
 @MainActor
 final class WindowGuard: NSObject, NSWindowDelegate {
-    weak var workspace: Workspace?
+    private(set) weak var workspace: Workspace?
     weak var original: NSWindowDelegate?
     private var allow = false
     private var checking = false
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+    }
 
     func prepareToClose() async -> (() async -> Void)? {
         guard let workspace else { return {} }
@@ -390,6 +393,12 @@ final class WindowGuard: NSObject, NSWindowDelegate {
         return false
     }
 
+    func windowWillClose(_ notification: Notification) {
+        workspace?.releaseTextBindings()
+        workspace = nil
+        original?.windowWillClose?(notification)
+    }
+
     override func responds(to aSelector: Selector!) -> Bool {
         super.responds(to: aSelector) || original?.responds(to: aSelector) == true
     }
@@ -402,11 +411,10 @@ final class WindowGuard: NSObject, NSWindowDelegate {
 private struct WindowHook: NSViewRepresentable {
     let workspace: Workspace
 
-    func makeCoordinator() -> WindowGuard { WindowGuard() }
+    func makeCoordinator() -> WindowGuard { WindowGuard(workspace: workspace) }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         let guardDelegate = context.coordinator
-        guardDelegate.workspace = workspace
         DispatchQueue.main.async {
             guard let window = view.window, window.delegate !== guardDelegate else { return }
             guardDelegate.original = window.delegate

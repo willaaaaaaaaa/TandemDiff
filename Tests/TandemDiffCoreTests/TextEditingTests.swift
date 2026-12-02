@@ -45,6 +45,20 @@ final class TextEditingTests: XCTestCase {
         XCTAssertEqual(emoji.left, [NSRange(location: 2, length: "👩🏽‍💻".utf16.count)])
     }
 
+    func testEditingRefusesRangesThatSplitAnEmoji() throws {
+        for range in [NSRange(location: 1, length: 0), NSRange(location: 0, length: 1), NSRange(location: 1, length: 1)] {
+            let input = try buffer("😀e\u{301}")
+            XCTAssertThrowsError(try input.replace(range, with: "x")) { XCTAssertEqual($0 as? TextFailure, .invalidRange) }
+            XCTAssertEqual(try input.encoded(), Data("😀e\u{301}".utf8))
+            XCTAssertFalse(input.canUndo)
+        }
+        let input = try buffer("😀e\u{301}")
+        try input.replace(NSRange(location: 3, length: 1), with: "")
+        XCTAssertEqual(try input.encoded(), Data("😀e".utf8))
+        try input.undo()
+        XCTAssertEqual(try input.encoded(), Data("😀e\u{301}".utf8))
+    }
+
     func testLineTransferHonorsBothJoinsAndSingleUndo() throws {
         let left = try buffer("A\nX"), right = try buffer("A\nY\nZ\n", .utf16LE)
         let map = try TextAlignment(left.content, right.content)
@@ -144,6 +158,25 @@ final class TextEditingTests: XCTestCase {
         XCTAssertEqual(plain.rawRange(NSRange(location: 5, length: 1)), NSRange(location: 5, length: 2))
         let folded = TextProjection(content: a.content, side: .left, map: map, visible: [.fold(0..<2), .line(2)])
         XCTAssertNil(folded.rawRange(NSRange(location: 0, length: 1)))
+    }
+
+    func testInlineSeparatorMarkersPreserveSourceOffsetsAndLiteralGlyphs() throws {
+        let source = "🧭\u{0085}A\u{2028}B\u{2029}\u{0301}C ␤↵¶\r\nnext\rlast\n"
+        let content = try TextContent(source)
+        let projection = TextProjection(content: content, side: .left)
+        XCTAssertEqual(content.lines.map(\.ending), ["\r\n", "\r", "\n"])
+        XCTAssertEqual(projection.string, "🧭\u{0085}A\u{2028}B\u{2029}\u{0301}C ␤↵¶\nnext\nlast\n")
+        let span = NSRange(location: 0, length: projection.string.utf16.count)
+        XCTAssertEqual(projection.clipboardText(in: span), source)
+        let raw = source as NSString
+        for literal in ["\u{0085}", "\u{2028}", "\u{2029}", "␤↵¶", "next", "last"] {
+            let range = raw.range(of: literal, options: .literal)
+            let start = try XCTUnwrap(projection.displayOffset(for: range.location))
+            let end = try XCTUnwrap(projection.displayOffset(for: NSMaxRange(range)))
+            let display = NSRange(location: start, length: end - start)
+            XCTAssertEqual(projection.rawRange(display), range)
+            XCTAssertEqual(projection.clipboardText(in: display), literal)
+        }
     }
 
     func testClipboardAndReplacementExcludeAlignmentPaddingAndFoldCaptions() throws {
