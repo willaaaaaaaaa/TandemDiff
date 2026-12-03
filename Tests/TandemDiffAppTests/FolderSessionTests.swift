@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 import XCTest
 @testable import TandemDiff
-import TandemDiffCore
+@testable import TandemDiffCore
 
 @MainActor
 final class FolderSessionTests: XCTestCase {
@@ -923,6 +923,51 @@ final class FolderSessionTests: XCTestCase {
         }
     }
 
+    func testUnverifiedCopyNotifiesOnceAndFreshPreviewRetriesOnlyTheFailedFile() async throws {
+        try await fixture { _, left, right in
+            let files = ["sub/a.txt", "sub/b.txt", "z.txt"]
+            for path in files { try write(path, to: path, in: left) }
+            try write("old", to: "z.txt", in: right)
+            let registry = EditRegistry(writer: FileWriter { checkpoint, url in
+                if checkpoint == .installed && url.lastPathComponent == "a.txt" {
+                    try Data(contentsOf: url).write(to: url, options: .atomic)
+                }
+            })
+            let folder = FolderSession(left: left, right: right, registry: registry, observesFileChanges: false)
+            var batches = [[String]]()
+            let subscription = registry.changes().sink { batches.append($0.map(\.lastPathComponent).sorted()) }
+            defer { subscription.cancel() }
+            folder.refresh()
+            try await waitUntil { folder.complete && !folder.scanning }
+            folder.selection = [Data("sub".utf8), Data("z.txt".utf8)]
+            @MainActor func prepare() async throws {
+                folder.showPreview = false
+                folder.prepare(.right)
+                try await waitUntil { folder.showPreview && !folder.preparing }
+            }
+            @MainActor func apply() async throws {
+                folder.executeCopy()
+                try await waitUntil { folder.previewIsResult && !folder.copying && folder.complete && !folder.scanning }
+            }
+            try await prepare()
+            try write("external", to: "z.txt", in: right)
+            try await apply()
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: folder.preview.map { ($0.path, $0.action) }),
+                           ["sub/a.txt": .unverified, "sub/b.txt": .finished, "z.txt": .failed])
+            XCTAssertEqual(batches, [["a.txt", "b.txt"]])
+            for path in files {
+                XCTAssertEqual(try Data(contentsOf: left.appendingPathComponent(path)), Data(path.utf8))
+                XCTAssertEqual(try? Data(contentsOf: right.appendingPathComponent(path)), Data((path == "z.txt" ? "external" : path).utf8))
+            }
+            try await prepare()
+            XCTAssertEqual(folder.preview.filter(\.action.executable).map(\.path), ["z.txt"])
+            try await apply()
+            XCTAssertEqual(batches, [["a.txt", "b.txt"], ["z.txt"]])
+            for path in files { XCTAssertEqual(try Data(contentsOf: right.appendingPathComponent(path)), Data(path.utf8)) }
+            await folder.close()
+        }
+    }
+
     func testCopyOfSeveralFilesStartsOneComparisonPerAffectedTab() async throws {
         try await fixture { temp, left, right in
             let contents = ["one.txt": "left one", "two.txt": "left two", "three.txt": "left three"]
@@ -997,6 +1042,273 @@ final class FolderSessionTests: XCTestCase {
         folder.diskChanged([file])
         try await waitUntil { folder.complete && !folder.scanning }
         return (folder, file)
+    }
+
+    func testStoppedRefreshIgnoresUnchangedOwnEventsButDetectsChangedBytes() async throws {
+        try await fixture { _, left, right in
+            let (folder, file) = try await settledFolder(left, right)
+            folder.refresh()
+            folder.stop()
+            let activity = folder.activity.count
+            let staging = left.appendingPathComponent(".tandemdiff-\(UUID().uuidString)")
+            folder.watcherChanged([try watcherEvent(for: file), try watcherEvent(for: staging)])
+            XCTAssertFalse(folder.scanning)
+            XCTAssertFalse(folder.complete)
+            XCTAssertEqual(folder.activity.count, activity)
+
+            try write("two", to: "a.txt", in: left)
+            folder.watcherChanged([try watcherEvent(for: file)])
+            try await waitUntil { folder.complete && !folder.scanning }
+            XCTAssertEqual(folder.entries.first?.state, .identical)
+            folder.clear()
+            XCTAssertFalse(folder.hasRoots)
+            XCTAssertFalse(folder.complete)
+            XCTAssertTrue(folder.rows.isEmpty)
+            XCTAssertFalse(folder.canPreview(ids: [Data("a.txt".utf8)]))
+        }
+    }
+
+    func testReopenedFolderAdoptsOnlyChildrenBoundToItsOriginalRoots() async throws {
+        try await fixture { root, left, right in
+            let file = left.appendingPathComponent("file.txt")
+            try write("original", to: "file.txt", in: left)
+            let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: root.appendingPathComponent("sessions.json")))
+            workspace.makeFolders(left: left, right: right, observesFileChanges: false)
+            let parent = try XCTUnwrap(workspace.current)
+            guard case .folders(let first) = parent.payload else { return XCTFail("Expected parent") }
+            try await waitUntil { first.complete }
+            await first.setWriteProtection(true)
+            workspace.saveSession(asNew: false) { _ in "Named" }
+            let record = try XCTUnwrap(workspace.library.records.first { $0.name == "Named" })
+            first.selection = [Data("file.txt".utf8)]
+            first.openSelected()
+            let child = try XCTUnwrap(workspace.current)
+            guard case .text(let editor) = child.payload else { return XCTFail("Expected editor") }
+            try await waitUntil { editor.canChangeFiles }
+            await workspace.close(parent.id)
+            workspace.open(record)
+            guard case .folders(let reopened)? = workspace.current?.payload else { return XCTFail("Expected restored parent") }
+            try await waitUntil { reopened.complete }
+            await reopened.setWriteProtection(false)
+            reopened.selection = [Data("file.txt".utf8)]
+            reopened.openSelected()
+            XCTAssertEqual(workspace.current?.id, child.id)
+            XCTAssertTrue(editor.edit(.left, raw: NSRange(location: 0, length: 8), replacement: "draft"))
+            let saved = await editor.save(.left)
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try Data(contentsOf: file), Data("draft".utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: right.appendingPathComponent("file.txt").path))
+
+            await reopened.setWriteProtection(true)
+            await workspace.close(parent.id)
+            let other = root.appendingPathComponent("other", isDirectory: true)
+            try write("other", to: "file.txt", in: other)
+            workspace.makeFolders(left: other, right: right, restoring: record, observesFileChanges: false)
+            guard case .folders(let changed)? = workspace.current?.payload else { return XCTFail("Expected changed parent") }
+            await changed.setWriteProtection(false)
+            XCTAssertTrue(editor.locked(.left))
+            XCTAssertFalse(editor.edit(.left, raw: NSRange(), replacement: "wrong root"))
+            XCTAssertEqual(try Data(contentsOf: other.appendingPathComponent("file.txt")), Data("other".utf8))
+            await changed.close()
+        }
+    }
+
+    func testRestoringProtectionLeavesAnEditableDraftUntilItCanBeSaved() async throws {
+        try await fixture { root, left, right in
+            try write("old", to: "note.txt", in: left)
+            let file = left.appendingPathComponent("note.txt")
+            let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: root.appendingPathComponent("sessions.json")))
+            workspace.makeFolders(left: left, right: right, observesFileChanges: false)
+            let parent = try XCTUnwrap(workspace.current)
+            guard case .folders(let folder) = parent.payload else { return XCTFail("Expected folder") }
+            try await waitUntil { folder.complete }
+            await folder.setWriteProtection(true)
+            workspace.saveSession(asNew: false) { _ in "Protected" }
+            let record = try XCTUnwrap(workspace.library.records.first { $0.name == "Protected" })
+            await folder.setWriteProtection(false)
+            folder.selection = [Data("note.txt".utf8)]
+            folder.openSelected()
+            let child = try XCTUnwrap(workspace.current)
+            guard case .text(let editor) = child.payload else { return XCTFail("Expected editor") }
+            try await waitUntil { editor.canChangeFiles }
+            XCTAssertTrue(editor.edit(.left, raw: NSRange(location: 0, length: 3), replacement: "saved draft"))
+            await workspace.close(parent.id)
+
+            workspace.open(record)
+            XCTAssertEqual(workspace.active, child.id)
+            XCTAssertEqual(workspace.tabs.count, 1)
+            XCTAssertNotNil(workspace.notice)
+            XCTAssertTrue(editor.editable(.left))
+            XCTAssertTrue(editor.isDirty)
+            XCTAssertEqual(try Data(contentsOf: file), Data("old".utf8))
+            let saved = await editor.save(.left)
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try Data(contentsOf: file), Data("saved draft".utf8))
+
+            workspace.open(record)
+            guard case .folders(let reopened)? = workspace.current?.payload else { return XCTFail("Expected protected parent on retry") }
+            XCTAssertTrue(reopened.writeProtected)
+            XCTAssertTrue(editor.locked(.left))
+            XCTAssertFalse(editor.editable(.left))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: right.appendingPathComponent("note.txt").path))
+            await reopened.close()
+        }
+    }
+
+    func testOpeningNamedParentFromAnotherWindowReusesAndProtectsItsSurvivingEditor() async throws {
+        try await fixture { root, left, right in
+            _ = NSApplication.shared
+            let file = left.appendingPathComponent("note.txt")
+            try write("original", to: "note.txt", in: left)
+            let library = SessionLibrary(storageURL: root.appendingPathComponent("sessions.json"))
+            let registry = EditRegistry()
+            let first = Workspace(registry: registry, library: library)
+            let second = Workspace(registry: registry, library: library)
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let delegate = WindowGuard(workspace: first)
+            window.delegate = delegate
+            window.orderBack(nil)
+            defer { window.close(); withExtendedLifetime(delegate) {} }
+
+            first.makeFolders(left: left, right: right, observesFileChanges: false)
+            let parent = try XCTUnwrap(first.current)
+            guard case .folders(let folder) = parent.payload else { return XCTFail("Expected folder") }
+            try await waitUntil { folder.complete }
+            first.saveSession(asNew: false) { _ in "Cross-window" }
+            let record = try XCTUnwrap(library.records.first { $0.name == "Cross-window" })
+            folder.selection = [Data("note.txt".utf8)]
+            folder.openSelected()
+            let child = try XCTUnwrap(first.current)
+            guard case .text(let editor) = child.payload else { return XCTFail("Expected editor") }
+            try await waitUntil { editor.canChangeFiles }
+            await first.close(parent.id)
+
+            second.open(record)
+            guard case .folders(let reopened)? = first.current?.payload else { return XCTFail("Expected parent in its child's window") }
+            XCTAssertTrue(second.tabs.isEmpty)
+            try await waitUntil { reopened.complete }
+            await reopened.setWriteProtection(true)
+            reopened.selection = [Data("note.txt".utf8)]
+            reopened.openSelected()
+            XCTAssertEqual(first.active, child.id)
+            XCTAssertTrue(editor.locked(.left))
+            XCTAssertFalse(editor.edit(.left, raw: NSRange(), replacement: "blocked"))
+            XCTAssertEqual(try Data(contentsOf: file), Data("original".utf8))
+            await reopened.setWriteProtection(false)
+            XCTAssertTrue(editor.edit(.left, raw: NSRange(location: 0, length: 8), replacement: "saved"))
+            let saved = await editor.save(.left)
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try Data(contentsOf: file), Data("saved".utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: right.appendingPathComponent("note.txt").path))
+            await reopened.close()
+        }
+    }
+
+    func testReopenedRevisionAdoptsItsOwnChildWhileTheOriginalParentIsOpen() async throws {
+        try await fixture { root, left, right in
+            try write("original", to: "note.txt", in: left)
+            let file = left.appendingPathComponent("note.txt")
+            let library = SessionLibrary(storageURL: root.appendingPathComponent("sessions.json"))
+            let workspace = Workspace(registry: EditRegistry(), library: library)
+            let record = SessionRecord(id: UUID(), name: "Review", kind: .folders, left: SavedPath(left), right: SavedPath(right), folderWriteProtected: true)
+            XCTAssertTrue(library.store(record))
+            workspace.open(record)
+            guard case .folders(let original)? = workspace.current?.payload else { return XCTFail("Expected original folder") }
+            var edited = record
+            edited.notes = "New revision"
+            XCTAssertTrue(library.saveDefinition(edited, replacing: record))
+            let revised = try XCTUnwrap(library.records.first)
+            workspace.open(revised)
+            let parent = try XCTUnwrap(workspace.current)
+            XCTAssertNotEqual(parent.id, record.id)
+            guard case .folders(let folder) = parent.payload else { return XCTFail("Expected revised folder") }
+            try await waitUntil { folder.complete }
+            await folder.setWriteProtection(false)
+            folder.selection = [Data("note.txt".utf8)]
+            folder.openSelected()
+            let child = try XCTUnwrap(workspace.current)
+            guard case .text(let editor) = child.payload else { return XCTFail("Expected child") }
+            try await waitUntil { editor.canChangeFiles }
+            await workspace.close(parent.id)
+
+            workspace.open(revised)
+            let replacement = try XCTUnwrap(workspace.current)
+            guard case .folders(let reopened) = replacement.payload else { return XCTFail("Expected restored revision") }
+            try await waitUntil { reopened.complete }
+            XCTAssertTrue(reopened.writeProtected)
+            XCTAssertTrue(editor.locked(.left))
+            XCTAssertFalse(editor.edit(.left, raw: NSRange(), replacement: "wrong"))
+            XCTAssertEqual(try Data(contentsOf: file), Data("original".utf8))
+            reopened.selection = [Data("note.txt".utf8)]
+            reopened.openSelected()
+            XCTAssertEqual(workspace.active, child.id)
+            XCTAssertEqual(workspace.current?.parent, replacement.id)
+            await reopened.setWriteProtection(false)
+            XCTAssertTrue(editor.editable(.left))
+            XCTAssertTrue(original.writeProtected)
+            editor.promptUnsaved = { _, _ in .alertSecondButtonReturn }
+            await workspace.close(child.id)
+            XCTAssertEqual(workspace.active, replacement.id)
+            await reopened.close()
+            await original.close()
+        }
+    }
+
+    func testRestoredFolderProtectsItsChildAfterThePanesWereSwapped() async throws {
+        try await fixture { root, left, right in
+            try write("left", to: "file.txt", in: left)
+            try write("right", to: "file.txt", in: right)
+            let workspace = Workspace(registry: EditRegistry(), library: SessionLibrary(storageURL: root.appendingPathComponent("sessions.json")))
+            let record = SessionRecord(id: UUID(), name: "Protected", kind: .folders, left: SavedPath(left), right: SavedPath(right), folderWriteProtected: true)
+            workspace.open(record)
+            guard case .folders(let folder)? = workspace.current?.payload else { return XCTFail("Expected folder") }
+            try await waitUntil { folder.complete }
+            await folder.setWriteProtection(false)
+            folder.selection = [Data("file.txt".utf8)]
+            folder.openSelected()
+            guard case .text(let editor)? = workspace.current?.payload else { return XCTFail("Expected editor") }
+            try await waitUntil { editor.canChangeFiles }
+            editor.swap()
+            XCTAssertEqual(editor.leftURL, right.appendingPathComponent("file.txt"))
+            await workspace.close(record.id)
+
+            workspace.open(record)
+            guard case .folders(let reopened)? = workspace.current?.payload else { return XCTFail("Expected restored parent") }
+            XCTAssertTrue(editor.locked(.left))
+            XCTAssertTrue(editor.locked(.right))
+            XCTAssertFalse(editor.edit(.left, raw: NSRange(), replacement: "wrong"))
+            XCTAssertEqual(try Data(contentsOf: right.appendingPathComponent("file.txt")), Data("right".utf8))
+            XCTAssertEqual(try Data(contentsOf: left.appendingPathComponent("file.txt")), Data("left".utf8))
+            await reopened.close()
+        }
+    }
+
+    func testFailedWatcherStartRetriesOnTheSameRootsAndDeliversExternalChanges() async throws {
+        try await fixture { _, left, right in
+            var attempts = 0
+            let folder = FolderSession(left: left, right: right, registry: EditRegistry(), makeEvents: { paths, changed in
+                attempts += 1
+                if attempts == 1 { return FolderEvents(paths: paths, startStream: { _ in false }, changed: changed) }
+                return FolderEvents(paths: paths, changed: changed)
+            })
+            folder.refresh()
+            try await waitUntil { folder.complete && !folder.scanning }
+            XCTAssertNotNil(folder.notice)
+            folder.refresh()
+            try await waitUntil { folder.complete && !folder.scanning }
+            XCTAssertNil(folder.notice)
+            XCTAssertEqual(attempts, 2)
+            let command = Process()
+            command.executableURL = URL(fileURLWithPath: "/usr/bin/touch")
+            command.arguments = [left.appendingPathComponent("external.txt").path]
+            try command.run()
+            command.waitUntilExit()
+            XCTAssertEqual(command.terminationStatus, 0)
+            try await waitUntil { folder.entries.contains { $0.path == "external.txt" } }
+            XCTAssertEqual(attempts, 2)
+            await folder.close()
+        }
     }
 
     func testWatcherIgnoresTheEventsRaisedByTheAppsOwnSave() async throws {

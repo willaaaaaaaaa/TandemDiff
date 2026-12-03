@@ -183,9 +183,10 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(one.editable(.left))
         two.promptUnsaved = { _, _ in .alertSecondButtonReturn }
         let accepted = await workspace.prepareWindowClose()
-        let commit = try XCTUnwrap(accepted)
+        let approval = try XCTUnwrap(accepted)
         XCTAssertEqual(one.pane(.left).buffer.content.string, "first")
-        await commit()
+        XCTAssertTrue(approval.isReady)
+        approval.commit()
         XCTAssertFalse(one.isDirty)
         XCTAssertFalse(two.isDirty)
     }

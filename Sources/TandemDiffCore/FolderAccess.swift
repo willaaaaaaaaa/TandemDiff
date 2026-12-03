@@ -47,6 +47,11 @@ public struct FileVersion: Equatable, Codable, Sendable {
         }
     }
 
+    public static func readIfPresent(_ url: URL) throws -> Self? {
+        do { return try read(url) }
+        catch FolderAccessError.system(_, ENOENT) { return nil }
+    }
+
     public static func read(descriptor: Int32) throws -> Self {
         Self(try descriptorStat(descriptor))
     }

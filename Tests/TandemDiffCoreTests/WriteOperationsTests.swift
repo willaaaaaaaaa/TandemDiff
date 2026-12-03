@@ -46,6 +46,27 @@ final class WriteOperationsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: target), Data())
     }
 
+    func testStagingOutOfSpacePreservesTheDestinationAndRemovesTemporaryFiles() async throws {
+        let source = left.appendingPathComponent("source"), existing = right.appendingPathComponent("existing")
+        let missing = right.appendingPathComponent("missing/target")
+        try old.write(to: existing)
+        try new.write(to: source)
+        let writer = FileWriter { checkpoint, _ in
+            if checkpoint == .staged { throw POSIXError(.ENOSPC) }
+        }
+        do {
+            try await writer.save(new, to: existing, expecting: .existing(WriteBaseline.read(existing)))
+            XCTFail("Expected staging to fail")
+        } catch let error as POSIXError { XCTAssertEqual(error.code, .ENOSPC) }
+        do {
+            try await writer.copy(from: source, version: FileVersion.read(source), sourceRoot: left, to: missing, destinationVersion: nil, destinationRoot: right)
+            XCTFail("Expected staging to fail")
+        } catch let error as POSIXError { XCTAssertEqual(error.code, .ENOSPC) }
+        XCTAssertEqual(try names(right), ["existing"])
+        XCTAssertEqual(try Data(contentsOf: existing), old)
+        XCTAssertEqual(try Data(contentsOf: source), new)
+    }
+
     func testA06NoOpSavePreservesOriginalFileAndFormat() async throws {
         let target = right.appendingPathComponent("original")
         let data = Data([0xff, 0xfe, 65, 0, 13, 0, 10, 0, 66, 0])

@@ -262,6 +262,80 @@ final class TextEditorRenderingTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), source)
     }
 
+    func testNativeInputForSwappedFilesDoesNotChangeEitherFile() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let left = directory.appendingPathComponent("left.txt"), right = directory.appendingPathComponent("right.txt")
+        try Data("left".utf8).write(to: left)
+        try Data("rght".utf8).write(to: right)
+        let model = TextSessionModel(left: left, right: right, writer: FileWriter())
+        for _ in 0..<200 where !model.canTransfer { try await Task.sleep(for: .milliseconds(10)) }
+        let host = NSHostingView(rootView: TextNativeView(model: model, side: .left))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(host.textEditor())
+        let first = NSRange(location: 0, length: 1), implicit = NSRange(location: NSNotFound, length: 0)
+        XCTAssertEqual(editor.string, "left")
+        model.swap()
+        editor.insertText("X", replacementRange: first)
+        XCTAssertEqual(editor.string, "rght")
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "rght")
+
+        model.swap()
+        editor.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0), replacementRange: first)
+        editor.insertText("拼", replacementRange: implicit)
+        XCTAssertEqual(editor.string, "left")
+        XCTAssertFalse(model.isDirty)
+        let savedLeft = await model.save(.left), savedRight = await model.save(.right)
+        XCTAssertTrue(savedLeft && savedRight, model.status)
+        XCTAssertEqual(try Data(contentsOf: left), Data("left".utf8))
+        XCTAssertEqual(try Data(contentsOf: right), Data("rght".utf8))
+
+        XCTAssertTrue(model.edit(.right, raw: NSRange(), replacement: "draft "))
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        let undo = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, characters: "z",
+                                                  charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
+        model.swap()
+        XCTAssertTrue(editor.performKeyEquivalent(with: undo))
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "draft rght")
+        XCTAssertTrue(editor.performKeyEquivalent(with: undo))
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "rght")
+    }
+
+    func testRetiredEditorCannotCommitOrCancelTheReplacementEditorsMarkedText() async throws {
+        _ = NSApplication.shared
+        let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 120), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: AnyView(TextNativeView(model: model, side: .left).id(1)))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let old = try XCTUnwrap(host.textEditor())
+        let implicit = NSRange(location: NSNotFound, length: 0), caret = NSRange(location: 1, length: 0)
+        old.setMarkedText("旧", selectedRange: caret, replacementRange: implicit)
+        XCTAssertTrue(old.hasMarkedText())
+        XCTAssertTrue(model.composing.contains(.left))
+        host.rootView = AnyView(TextNativeView(model: model, side: .left).id(2))
+        host.layoutSubtreeIfNeeded()
+        let new = try XCTUnwrap(host.textEditor())
+        XCTAssertFalse(old === new)
+        new.setMarkedText("新", selectedRange: caret, replacementRange: implicit)
+        old.insertText("旧", replacementRange: implicit)
+        old.unmarkText()
+        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertTrue(new.hasMarkedText())
+        XCTAssertTrue(model.composing.contains(.left))
+        XCTAssertFalse(model.isDirty)
+        new.insertText("新", replacementRange: implicit)
+        XCTAssertEqual(model.pane(.left).buffer.content.string, "新")
+        XCTAssertTrue(model.composing.isEmpty)
+        model.history(.left, redo: false)
+        XCTAssertFalse(model.isDirty)
+    }
+
     func testMarkedTextStaysInlineAndPreservesLiteralMarkerGlyphs() async throws {
         _ = NSApplication.shared
         let model = TextSessionModel(left: nil, right: nil, writer: FileWriter())
@@ -284,6 +358,8 @@ final class TextEditorRenderingTests: XCTestCase {
         XCTAssertEqual(model.pane(.left).buffer.content.string, "A\u{2028}B日本C")
         model.history(.left, redo: false)
         for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
+        // A model-level undo bypasses the editor's synchronous render; focus refreshes it so the composition binds an owner.
+        model.editors[.left]?.focus()
         editor.setSelectedRange(NSRange(location: 1, length: 0))
         editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
         XCTAssertEqual(editor.accessibilityValue(), "A↵\u{2028}BC")

@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- Keep drafts when a window vetoes closing or the set of windows or tabs changes during Quit.
+- Prevent late typing or input-method commits from editing the wrong file after the pane or its native editor changes. Opening a file now rechecks it after the unsaved-changes prompt.
+- Keep folder scans stopped after unchanged notifications from the app’s own writes. Clearing the roots resets completion, and Refresh retries a failed file watcher.
+- Reopen a named folder comparison in its surviving editor’s window and restore its write protection. If restoring protection would lock a draft, the app selects it so you can save first.
+- Notify other comparisons when a save or copy installed a file but could not verify it. The affected item reports a failure and a text draft stays available.
 - Convert an existing file to the encoding chosen in Save As when you select its original path.
 - Keep text panes aligned when a line contains Unicode NEXT LINE, LINE SEPARATOR, or PARAGRAPH SEPARATOR. The editor shows inline markers and preserves the original text when copying or saving.
 - Include one-sided file packages in the Unexamined filter and count an unreadable subtree once.

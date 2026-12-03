@@ -18,6 +18,10 @@ Click an item on one side, then Command-click an item on the other. The items ca
 
 Open **Name Filters** to set file and folder rules separately. Enter `build` under **Exclude folders** to hide build directories, or `*.log` under **Exclude files** to hide log files. Enter one pattern per line, then choose **Apply**. To copy whole files, select the rows, move the pointer over the source side, then click the **Copy** arrow. The adjacent menu also lets you choose a direction. The preview lists the destinations and any files TandemDiff will skip before you confirm.
 
+Press **Stop** to keep the rows already on screen. Copy becomes available again after a complete scan. A late notification from an unchanged file saved by TandemDiff leaves the scan stopped. If automatic refresh is unavailable, click **Refresh** to retry.
+
+Reopening a named folder comparison brings forward its surviving text editor’s window. If the saved settings would lock a draft, save or discard it in the selected tab, then reopen the folder comparison.
+
 ## Keep one text change at a time
 
 Open a changed file directly from the folder view. In the example below, the theme changes from `paper` to `linen`. The overview on the left marks the changes. Select a changed line to see its character differences at the bottom.

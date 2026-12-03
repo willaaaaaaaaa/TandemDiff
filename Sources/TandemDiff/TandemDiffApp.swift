@@ -31,25 +31,53 @@ struct TandemDiffApp: App {
 
 @MainActor
 final class TandemDiffDelegate: NSObject, NSApplicationDelegate {
+    private var checkingTermination = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let windows = sender.windows.compactMap { $0.delegate as? WindowGuard }
+        requestTermination(for: sender, reply: sender.reply(toApplicationShouldTerminate:))
+    }
+
+    func requestTermination(for sender: NSApplication, reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        func workspaceWindows() -> [WindowGuard] {
+            sender.windows.compactMap { $0.delegate as? WindowGuard }.filter { $0.workspace != nil }
+        }
+        guard !checkingTermination else { return .terminateLater }
+        let windows = workspaceWindows()
         guard !windows.isEmpty else { return .terminateNow }
+        checkingTermination = true
         Task {
-            var commits: [() async -> Void] = []
+            var approvals: [Workspace.PreparedClose] = []
+            @MainActor func cancel() {
+                approvals.removeAll()
+                checkingTermination = false
+                reply(false)
+            }
             for window in windows {
-                guard let commit = await window.prepareToClose() else {
-                    sender.reply(toApplicationShouldTerminate: false)
+                guard let approval = await window.workspace?.prepareWindowClose() else {
+                    cancel()
                     return
                 }
-                commits.append(commit)
+                approvals.append(approval)
             }
-            for commit in commits { await commit() }
-            sender.reply(toApplicationShouldTerminate: true)
+            guard Set(workspaceWindows()) == Set(windows), approvals.allSatisfy(\.hasCurrentSessions) else {
+                cancel()
+                return
+            }
+            for approval in approvals { await approval.stopCopies() }
+            guard Set(workspaceWindows()) == Set(windows), approvals.allSatisfy(\.isReady) else {
+                cancel()
+                return
+            }
+            withExtendedLifetime(approvals) {
+                for approval in approvals { approval.commit() }
+                checkingTermination = false
+                reply(true)
+            }
         }
         return .terminateLater
     }
@@ -365,35 +393,37 @@ private struct WorkspaceCommands: Commands {
 final class WindowGuard: NSObject, NSWindowDelegate {
     private(set) weak var workspace: Workspace?
     weak var original: NSWindowDelegate?
-    private var allow = false
-    private var checking = false
+    private enum CloseState {
+        case idle, preparing, approved(Workspace.PreparedClose)
+    }
+    private var closeState: CloseState = .idle
 
     init(workspace: Workspace) {
         self.workspace = workspace
     }
 
-    func prepareToClose() async -> (() async -> Void)? {
-        guard let workspace else { return {} }
-        return await workspace.prepareWindowClose()
-    }
-
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if allow { return original?.windowShouldClose?(sender) ?? true }
-        if checking { return false }
-        checking = true
-        Task {
-            if let commit = await prepareToClose() {
-                await commit()
-                allow = true
+        switch closeState {
+        case .approved(let approval): return approval.isReady
+        case .preparing: return false
+        case .idle:
+            guard let workspace else { return original?.windowShouldClose?(sender) ?? true }
+            closeState = .preparing
+            Task {
+                defer { closeState = .idle }
+                guard let approval = await workspace.prepareWindowClose(), self.workspace === workspace, sender.delegate === self,
+                      original?.windowShouldClose?(sender) ?? true, approval.hasCurrentSessions else { return }
+                await approval.stopCopies()
+                guard self.workspace === workspace, sender.delegate === self, approval.isReady else { return }
+                closeState = .approved(approval)
                 sender.performClose(nil)
-                allow = false
             }
-            checking = false
+            return false
         }
-        return false
     }
 
     func windowWillClose(_ notification: Notification) {
+        if case .approved(let approval) = closeState { approval.commit() }
         workspace?.releaseTextBindings()
         workspace = nil
         original?.windowWillClose?(notification)
@@ -408,17 +438,31 @@ final class WindowGuard: NSObject, NSWindowDelegate {
     }
 }
 
-private struct WindowHook: NSViewRepresentable {
+struct WindowHook: NSViewRepresentable {
     let workspace: Workspace
 
-    func makeCoordinator() -> WindowGuard { WindowGuard(workspace: workspace) }
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ view: NSView, context: Context) {
-        let guardDelegate = context.coordinator
-        DispatchQueue.main.async {
-            guard let window = view.window, window.delegate !== guardDelegate else { return }
+    final class Attachment: NSView {
+        var guardDelegate: WindowGuard?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            install()
+        }
+
+        func install() {
+            guard let window, let guardDelegate, window.delegate !== guardDelegate else { return }
             guardDelegate.original = window.delegate
             window.delegate = guardDelegate
         }
+    }
+
+    func makeNSView(context: Context) -> Attachment {
+        let view = Attachment()
+        view.guardDelegate = WindowGuard(workspace: workspace)
+        return view
+    }
+
+    func updateNSView(_ view: Attachment, context: Context) {
+        DispatchQueue.main.async { view.install() }
     }
 }
