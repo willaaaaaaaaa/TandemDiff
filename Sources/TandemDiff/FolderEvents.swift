@@ -11,7 +11,9 @@ struct FolderEvent {
 
 @MainActor
 final class FolderEvents {
-    private var stream: FSEventStreamRef?
+    typealias Factory = @MainActor ([String], @escaping @MainActor ([FolderEvent]) -> Void) -> FolderEvents?
+    let paths: [String]
+    private let stream: FSEventStreamRef
     private final class Handler {
         let changed: @MainActor ([FolderEvent]) -> Void
 
@@ -20,8 +22,9 @@ final class FolderEvents {
         }
     }
 
-    init(paths: [String], changed: @escaping @MainActor ([FolderEvent]) -> Void) {
+    init?(paths: [String], startStream: (FSEventStreamRef) -> Bool = FSEventStreamStart, changed: @escaping @MainActor ([FolderEvent]) -> Void) {
         let handler = Handler(changed)
+        defer { withExtendedLifetime(handler) {} }
         var context = FSEventStreamContext(
             version: 0,
             info: Unmanaged.passUnretained(handler).toOpaque(),
@@ -36,7 +39,7 @@ final class FolderEvents {
             },
             copyDescription: nil
         )
-        stream = FSEventStreamCreate(
+        guard let stream = FSEventStreamCreate(
             nil,
             { _, raw, count, eventPaths, flags, _ in
                 guard let raw else { return }
@@ -60,19 +63,20 @@ final class FolderEvents {
             0.35,
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot
                 | kFSEventStreamCreateFlagMarkSelf)
-        )
-        if let stream {
-            FSEventStreamSetDispatchQueue(stream, .main)
-            FSEventStreamStart(stream)
+        ) else { return nil }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        guard startStream(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return nil
         }
-        withExtendedLifetime(handler) {}
+        self.stream = stream
+        self.paths = paths
     }
 
     deinit {
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-        }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
     }
 }

@@ -129,7 +129,7 @@ enum CopyDirection {
 
 struct FolderCopyItem: Identifiable, Sendable {
     enum Action: Hashable, Sendable {
-        case create, replace, unchanged, skip, blocked, running, finished, failed, pending
+        case create, replace, unchanged, skip, blocked, running, finished, unverified, failed, pending
 
         var label: String {
             switch self {
@@ -140,6 +140,7 @@ struct FolderCopyItem: Identifiable, Sendable {
             case .blocked: L("Blocked", "已阻止")
             case .running: L("Copying", "正在复制")
             case .finished: L("Copied", "已复制")
+            case .unverified: L("Unverified", "未核实")
             case .failed: L("Failed", "失败")
             case .pending: L("Pending", "等待执行")
             }
@@ -263,7 +264,10 @@ final class FolderSession: ObservableObject {
         return FolderSelectionPair(left: left, right: right)
     }
 
-    @Published private(set) var entries: [FolderEntry] = [] { didSet { cachedRows = nil; cachedCounts = nil } }
+    @Published private(set) var entries: [FolderEntry] = [] {
+        didSet { cachedRows = nil; cachedCounts = nil; hasFullListing = false }
+    }
+    private var hasFullListing = false
     @Published private(set) var writeProtected = false
     @Published private(set) var scanning = false
     @Published private(set) var complete = false
@@ -400,7 +404,7 @@ final class FolderSession: ObservableObject {
     private var rightIdentity: RootIdentity?
     private let observesFileChanges: Bool
     private var folderEvents: FolderEvents?
-    private var observedPaths = [String]()
+    private let makeEvents: FolderEvents.Factory
     private var deferredOwnEvents: [FolderEvent] = []
     private var scanTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -410,10 +414,12 @@ final class FolderSession: ObservableObject {
     private var cachedCounts: [FolderState: Int]?
     private var closed = false
 
-    init(left: URL?, right: URL?, registry: EditRegistry, defaults: FolderSessionDefaults = FolderSessionDefaults(), observesFileChanges: Bool = true) {
+    init(left: URL?, right: URL?, registry: EditRegistry, defaults: FolderSessionDefaults = FolderSessionDefaults(), observesFileChanges: Bool = true,
+         makeEvents: @escaping FolderEvents.Factory = { FolderEvents(paths: $0, changed: $1) }) {
         self.left = left
         self.right = right
         self.registry = registry
+        self.makeEvents = makeEvents
         self.observesFileChanges = observesFileChanges
         rules = defaults.rules
         filter = defaults.filter
@@ -592,6 +598,8 @@ final class FolderSession: ObservableObject {
         guard !copying else { return }
         rememberLocation()
         stop()
+        complete = false
+        noticeMessage = nil
         left = nil
         right = nil
         leftIdentity = nil
@@ -692,6 +700,7 @@ final class FolderSession: ObservableObject {
                         continue
                     }
                     self.entries = result
+                    self.hasFullListing = true
                     self.complete = true
                     self.log(left != nil && right != nil ? .init("Comparison complete", "比较完成") : .init("Folder scan complete", "文件夹扫描完成"))
                     self.restoreVisibleSelection()
@@ -718,10 +727,12 @@ final class FolderSession: ObservableObject {
             guard (try? LocalAccess.validate(url)) != nil else { return nil }
             return try? LocalAccess.canonicalURL(url).path
         }
-        guard paths != observedPaths else { return }
-        observedPaths = paths
-        folderEvents = paths.isEmpty ? nil : FolderEvents(paths: paths) { [weak self] events in
-            self?.watcherChanged(events)
+        guard paths != folderEvents?.paths else { return }
+        folderEvents = nil
+        guard !paths.isEmpty else { return }
+        folderEvents = makeEvents(paths) { [weak self] events in self?.watcherChanged(events) }
+        if folderEvents == nil {
+            noticeMessage = .init("Automatic refresh is unavailable. Refresh to try again.", "自动刷新不可用。请刷新以重试。")
         }
     }
 
@@ -744,7 +755,6 @@ final class FolderSession: ObservableObject {
     }
 
     private func ownEventsMatchScannedVersions(_ events: [FolderEvent]) -> Bool {
-        guard complete else { return false }
         let versions: [Data: (left: FileVersion?, right: FileVersion?)] = Dictionary(allEntries.map { ($0.id, ($0.leftVersion, $0.rightVersion)) }) { first, _ in first }
         let leftPrefix = left.flatMap { try? LocalAccess.canonicalURL($0).path }.map { $0 + "/" }
         let rightPrefix = right.flatMap { try? LocalAccess.canonicalURL($0).path }.map { $0 + "/" }
@@ -755,8 +765,10 @@ final class FolderSession: ObservableObject {
         }
         return events.allSatisfy { event in
             let scanned = recorded(event.path)
-            guard let current = try? FileVersion.read(LocalAccess.exactURL(event.path)) else { return scanned == nil }
-            return scanned == current
+            do {
+                let current = try FileVersion.readIfPresent(LocalAccess.exactURL(event.path))
+                return (scanned != nil || hasFullListing) && scanned == current
+            } catch { return false }
         }
     }
 
@@ -784,6 +796,7 @@ final class FolderSession: ObservableObject {
         scanTask?.cancel()
         if scanning {
             generation = UUID()
+            deferredOwnEvents = []
             complete = false
             noticeMessage = .init("Scan stopped. The displayed rows cover part of the comparison.", "扫描已停止。当前列表只包含部分比较结果。")
         }
@@ -793,10 +806,20 @@ final class FolderSession: ObservableObject {
     }
 
     func close() async {
+        finishClosing()
+        await copyTask?.value
+    }
+
+    func stopCopyForClose() async {
+        guard copying, let copyTask else { return }
+        copyTask.cancel()
+        await copyTask.value
+    }
+
+    func finishClosing() {
         closed = true
         stop()
         watchRoots([])
-        await copyTask?.value
     }
 
     func nextDifference(backward: Bool) {
@@ -1051,13 +1074,14 @@ final class FolderSession: ObservableObject {
         copying = true
         let batch = WriteBatch()
         copyTask = Task {
-            var changed: [URL] = []
             defer {
                 registry.copyFinished(paths)
+                let copied = preview.filter { $0.action == .finished }
+                let unverified = preview.filter { $0.action == .unverified }
                 let failed = preview.filter { $0.action == .failed || $0.action == .blocked }.count
-                log(copyDirection.diagnostic.appending(.init("\(changed.count) copied, \(failed) failed or blocked", "已复制 \(changed.count) 项，失败或受阻 \(failed) 项"), separator: " · "))
+                log(copyDirection.diagnostic.appending(.init("\(copied.count) copied, \(unverified.count) unverified, \(failed) failed or blocked", "已复制 \(copied.count) 项，未核实 \(unverified.count) 项，失败或受阻 \(failed) 项"), separator: " · "))
                 previewIsResult = true
-                registry.diskChanged(changed)
+                registry.diskChanged((copied + unverified).map(\.destination))
                 copying = false
                 refresh()
             }
@@ -1077,7 +1101,9 @@ final class FolderSession: ObservableObject {
                 do {
                     try await registry.writer.copy(from: source, version: version, sourceRoot: sourceRoot, to: item.destination, destinationVersion: item.destinationVersion, destinationRoot: targetRoot, observation: item.observation, batch: batch)
                     preview[index].action = .finished
-                    changed.append(item.destination)
+                } catch let error as InstalledWriteFailure {
+                    preview[index].action = .unverified
+                    preview[index].diagnostic = error.diagnostic
                 } catch is CancellationError {
                     preview[index].action = .pending
                 } catch {

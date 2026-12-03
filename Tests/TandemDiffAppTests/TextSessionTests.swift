@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TandemDiff
-import TandemDiffCore
+@testable import TandemDiffCore
 
 @MainActor
 final class TextSessionTests: XCTestCase {
@@ -136,10 +136,10 @@ final class TextSessionTests: XCTestCase {
         XCTAssertFalse(session.canApplyChange(from: .left))
         XCTAssertFalse(session.canApplyChange(from: .right))
         XCTAssertTrue(session.canNavigateDifferences)
-        session.beginComposition(.right)
+        let composition = session.beginComposition(.right)
         XCTAssertFalse(session.canNavigateDifferences)
         XCTAssertFalse(session.canRefreshComparison)
-        session.endComposition(.right)
+        session.endComposition(.right, owner: composition)
         try await waitUntil { session.canNavigateDifferences }
         XCTAssertTrue(session.canRefreshComparison)
     }
@@ -275,6 +275,54 @@ final class TextSessionTests: XCTestCase {
         XCTAssertEqual(session.pane(.left).buffer.format, .utf8)
         XCTAssertEqual(session.pane(.left).buffer.content.string, "draft left")
         XCTAssertTrue(session.pane(.left).buffer.isDirty)
+    }
+
+    func testUnverifiedSaveNotifiesTheBoundReaderOnceAndRetainsTheDraft() async throws {
+        enum Failure { case installedPath, reread, differentBytes }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("file.txt"), other = directory.appendingPathComponent("other.txt")
+        try Data("untouched".utf8).write(to: other)
+        for failure in [Failure.installedPath, .reread, .differentBytes] {
+            try Data("original".utf8).write(to: file)
+            let writer = FileWriter { checkpoint, url in
+                if failure == .installedPath && checkpoint == .installed {
+                    try Data("external".utf8).write(to: url, options: .atomic)
+                }
+            }
+            let registry = EditRegistry(writer: writer)
+            let reader = TextSessionModel(left: file, right: nil, leftReadOnly: true, writer: writer)
+            registry.register(reader, id: UUID()) { false }
+            var notices = [URL]()
+            let editor = TextSessionModel(left: file, right: other, writer: writer) { url in
+                notices.append(url)
+                registry.diskChanged([url])
+            }
+            try await waitUntil { editor.canTransfer && reader.canTransfer }
+            XCTAssertTrue(editor.edit(.left, raw: NSRange(), replacement: "draft "))
+            editor.readSavedBaseline = { url in
+                if failure == .reread { throw CocoaError(.fileReadNoPermission) }
+                if failure == .differentBytes { try Data("external".utf8).write(to: url, options: .atomic) }
+                return try WriteBaseline.read(url)
+            }
+            let saved = await editor.save(.left)
+            XCTAssertFalse(saved)
+            XCTAssertEqual(notices, [file])
+            try await waitUntil { !reader.pane(.left).busy }
+            let expected = failure == .reread ? "draft original" : "external"
+            XCTAssertEqual(reader.pane(.left).buffer.content.string, expected)
+            XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
+            XCTAssertEqual(editor.pane(.left).buffer.content.string, "draft original")
+            XCTAssertTrue(editor.pane(.left).buffer.isDirty)
+            let status = try XCTUnwrap(editor.statusMessage)
+            XCTAssertTrue(status.english.contains(failure == .installedPath ? "installed" : "after saving"))
+            let retry = await editor.save(.left)
+            XCTAssertFalse(retry)
+            XCTAssertEqual(notices, [file])
+            XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
+            XCTAssertEqual(try Data(contentsOf: other), Data("untouched".utf8))
+        }
     }
 
     func testEditingOppositePaneDuringSaveKeepsTheComparisonAvailable() async throws {
@@ -472,6 +520,38 @@ final class TextSessionTests: XCTestCase {
         await session.reload()
         XCTAssertEqual(session.pane(.left).buffer.content.string, "first")
         XCTAssertEqual(session.pane(.right).buffer.content.string, "new")
+        XCTAssertFalse(session.isDirty)
+    }
+
+    func testOpenRechecksIncomingFileAfterTheDirtyDecision() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let old = directory.appendingPathComponent("old.txt"), incoming = directory.appendingPathComponent("incoming.txt")
+        try Data("old".utf8).write(to: old)
+        try Data("v1".utf8).write(to: incoming)
+        let registry = EditRegistry()
+        let session = TextSessionModel(left: old, right: nil, writer: registry.writer)
+        registry.register(session, id: UUID()) { true }
+        try await waitUntil { session.canTransfer }
+        XCTAssertTrue(session.edit(.left, raw: NSRange(), replacement: "draft "))
+        session.promptUnsaved = { _, _ in
+            do { try Data("v2".utf8).write(to: incoming, options: .atomic) } catch { XCTFail(error.localizedDescription) }
+            registry.diskChanged([incoming])
+            return .alertSecondButtonReturn
+        }
+        await session.openFile(incoming, on: .left)
+        XCTAssertEqual(session.leftURL, old)
+        XCTAssertEqual(session.pane(.left).buffer.content.string, "draft old")
+        XCTAssertTrue(session.isDirty)
+        XCTAssertFalse(session.status.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: old), Data("old".utf8))
+        XCTAssertEqual(try Data(contentsOf: incoming), Data("v2".utf8))
+
+        session.promptUnsaved = { _, _ in .alertSecondButtonReturn }
+        await session.openFile(incoming, on: .left)
+        XCTAssertEqual(session.leftURL, incoming)
+        XCTAssertEqual(session.pane(.left).buffer.content.string, "v2")
         XCTAssertFalse(session.isDirty)
     }
 

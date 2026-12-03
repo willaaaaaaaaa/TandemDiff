@@ -307,7 +307,8 @@ final class EditRegistry {
         weak var model: TextSessionModel?
     }
 
-    let writer = FileWriter()
+    let writer: FileWriter
+    init(writer: FileWriter = FileWriter()) { self.writer = writer }
     private var editors: [UUID: WeakEditor] = [:]
     private struct CopyPath { let url: URL; let version: FileVersion? }
     private var applyingCopy: [CopyPath] = []
@@ -372,6 +373,47 @@ final class EditRegistry {
 
 @MainActor
 final class Workspace: ObservableObject {
+    @MainActor
+    fileprivate final class FolderBinding {
+        var owner: FolderSession
+        var closedDefinition: (id: UUID, revision: UUID?)?
+        let leftRoot: SavedPath?
+        let rightRoot: SavedPath?
+        let paths: (left: String, right: String)?
+
+        init(_ folder: FolderSession, paths: (left: String, right: String)?) {
+            owner = folder
+            leftRoot = folder.left.map(SavedPath.init)
+            rightRoot = folder.right.map(SavedPath.init)
+            self.paths = paths
+        }
+
+        var permitsWriting: Bool {
+            guard paths != nil else { return !owner.writeProtected }
+            let roots = [leftRoot, rightRoot].compactMap { $0 }
+            return allowsEdits(under: owner) && !roots.isEmpty && roots.allSatisfy { (try? $0.resolve()) != nil }
+        }
+
+        func allowsEdits(under folder: FolderSession) -> Bool {
+            guard !folder.writeProtected else { return false }
+            guard let paths else { return true }
+            return folder.rules.admitsTextPath(paths.left) && folder.rules.admitsTextPath(paths.right)
+        }
+
+        func matches(left: URL?, right: URL?, editor: TextSessionModel) -> Bool {
+            guard let paths else { return false }
+            func sameRoot(_ saved: SavedPath?, _ root: URL?) -> Bool {
+                guard let saved, let root else { return saved == nil && root == nil }
+                return saved.path.utf8.elementsEqual(root.path.utf8) && (try? saved.resolve()) != nil
+            }
+            guard sameRoot(leftRoot, left), sameRoot(rightRoot, right) else { return false }
+            let expectedLeft = left.map { Data(LocalAccess.appending(paths.left, to: $0).path.utf8) }
+            let expectedRight = right.map { Data(LocalAccess.appending(paths.right, to: $0).path.utf8) }
+            let current = (editor.leftURL.map { Data($0.path.utf8) }, editor.rightURL.map { Data($0.path.utf8) })
+            return current == (expectedLeft, expectedRight) || current == (expectedRight, expectedLeft)
+        }
+    }
+
     struct Tab: Identifiable {
         enum Payload {
             case folders(FolderSession)
@@ -380,10 +422,16 @@ final class Workspace: ObservableObject {
 
         let id: UUID
         let payload: Payload
+        var sessionIdentity: ObjectIdentifier {
+            switch payload {
+            case .folders(let folder): ObjectIdentifier(folder)
+            case .text(let text): ObjectIdentifier(text)
+            }
+        }
         var name: String?
         var parent: UUID?
-        var inheritedGuard = false
         var noFolderWrite = false
+        fileprivate var folderBinding: FolderBinding?
         var definitionID: UUID?
         var revision: UUID?
 
@@ -456,11 +504,21 @@ final class Workspace: ObservableObject {
         active = tab.id
     }
 
-    func makeFolders(left: URL? = nil, right: URL? = nil, restoring: SessionRecord? = nil, observesFileChanges: Bool = true) {
-        let id = restoring?.id ?? UUID()
+    private func survivingChildren(of record: SessionRecord, left: URL?, right: URL?) -> [(index: Int, binding: FolderBinding, editor: TextSessionModel)] {
+        tabs.enumerated().compactMap { index, tab in
+            guard let binding = tab.folderBinding, let definition = binding.closedDefinition,
+                  definition.id == record.id, definition.revision == record.revision, case .text(let editor) = tab.payload,
+                  binding.matches(left: left, right: right, editor: editor) else { return nil }
+            return (index, binding, editor)
+        }
+    }
+
+    @discardableResult
+    func makeFolders(left: URL? = nil, right: URL? = nil, restoring: SessionRecord? = nil, tabID: UUID? = nil, observesFileChanges: Bool = true) -> Bool {
+        let id = tabID ?? restoring?.id ?? UUID()
         if tabs.contains(where: { $0.id == id }) {
             active = id
-            return
+            return true
         }
         let defaults = restoring == nil ? sessionDefaults.folders : FolderSessionDefaults()
         let folder = FolderSession(left: left, right: right, registry: registry, defaults: defaults, observesFileChanges: observesFileChanges)
@@ -477,9 +535,9 @@ final class Workspace: ObservableObject {
             if !roots.isEmpty { self?.library.recordFolders(roots) }
             self?.remember(id)
         }
-        folder.onProtectChildren = { [weak self] value in
-            guard let self else { return false }
-            let children = self.tabs.filter { $0.parent == id && !$0.noFolderWrite }
+        folder.onProtectChildren = { [weak self, weak folder] value in
+            guard let self, let folder else { return false }
+            let children = self.tabs.filter { $0.folderBinding?.owner === folder && !$0.noFolderWrite }
             var commits: [() -> Void] = []
             if value {
                 for child in children {
@@ -489,28 +547,40 @@ final class Workspace: ObservableObject {
                     }
                 }
             }
-            guard self.tabs.filter({ $0.parent == id && !$0.noFolderWrite }).map(\.id) == children.map(\.id) else { return false }
+            guard self.tabs.filter({ $0.folderBinding?.owner === folder && !$0.noFolderWrite }).map(\.id) == children.map(\.id) else { return false }
             for commit in commits { commit() }
             for child in children {
                 if case .text(let editor) = child.payload { editor.setInheritedProtection(value) }
-                if let index = self.tabs.firstIndex(where: { $0.id == child.id }) {
-                    self.tabs[index].inheritedGuard = value
-                }
             }
             return true
         }
+        if let restoring {
+            folder.restore(restoring)
+            let children = survivingChildren(of: restoring, left: left, right: right)
+            if let pending = children.first(where: { !$0.binding.allowsEdits(under: folder) && ($0.editor.isDirty || !$0.editor.canChangeFiles) }) {
+                active = tabs[pending.index].id
+                notice = L("This folder would protect the selected text comparison. Finish any pending operation and save or discard its edits before reopening the folder.", "此文件夹会保护当前选中的文本比较。请先完成进行中的操作，保存或放弃编辑，再重新打开文件夹。")
+                return false
+            }
+            for child in children {
+                child.binding.owner = folder
+                child.binding.closedDefinition = nil
+                tabs[child.index].parent = id
+                child.editor.setInheritedProtection(tabs[child.index].noFolderWrite || folder.writeProtected)
+            }
+        }
         let tab = Tab(id: id, payload: .folders(folder), name: restoring?.name, definitionID: restoring?.name == nil ? nil : restoring?.id, revision: restoring?.revision)
         activateNewTab(tab)
-        if let restoring { folder.restore(restoring) }
         library.recordFolders([left, right].compactMap { $0 })
         if folder.hasRoots { folder.refresh() }
         remember(id)
+        return true
     }
 
     func makeText(
         left: URL? = nil, right: URL? = nil,
         leftMissing: Bool = false, rightMissing: Bool = false,
-        parent: UUID? = nil, folder: FolderSession? = nil, relativePaths: [String] = [], excluded: Bool = false,
+        parent: UUID? = nil, folder: FolderSession? = nil, relativePaths: (left: String, right: String)? = nil, excluded: Bool = false,
         restoring: SessionRecord? = nil, initialVersions: [TextSide: FileVersion] = [:]
     ) {
         let id = restoring?.id ?? UUID()
@@ -541,13 +611,9 @@ final class Workspace: ObservableObject {
         model.rightRoot = folder?.right
         let settings = restoring.map { $0.textSettings ?? .legacyDefaults } ?? sessionDefaults.text
         if settings != TextSessionSettings() { model.restore(settings) }
-        let boundRoots = [folder?.left, folder?.right].compactMap { $0 }.map(SavedPath.init)
-        registry.register(model, id: id) {
-            guard let folder, !relativePaths.isEmpty else { return true }
-            guard !boundRoots.isEmpty, boundRoots.allSatisfy({ (try? $0.resolve()) != nil }) else { return false }
-            return relativePaths.allSatisfy(folder.rules.admitsTextPath) && !folder.writeProtected
-        }
-        let tab = Tab(id: id, payload: .text(model), name: restoring?.name, parent: parent, inheritedGuard: inheritedGuard, noFolderWrite: excluded, definitionID: restoring?.name == nil ? nil : restoring?.id, revision: restoring?.revision)
+        let binding = folder.map { FolderBinding($0, paths: relativePaths) }
+        registry.register(model, id: id) { binding?.permitsWriting ?? true }
+        let tab = Tab(id: id, payload: .text(model), name: restoring?.name, parent: parent, noFolderWrite: excluded, folderBinding: binding, definitionID: restoring?.name == nil ? nil : restoring?.id, revision: restoring?.revision)
         activateNewTab(tab)
         remember(id)
     }
@@ -571,7 +637,7 @@ final class Workspace: ObservableObject {
         let rightURL = rightEntry.right ?? folder.right.map { LocalAccess.appending(rightEntry.path, to: $0) }
         let excluded = leftEntry.state == .excluded || rightEntry.state == .excluded
         if let match = tabs.first(where: {
-            guard $0.parent == id, $0.noFolderWrite == excluded, case .text(let text) = $0.payload else { return false }
+            guard $0.folderBinding?.owner === folder, $0.noFolderWrite == excluded, case .text(let text) = $0.payload else { return false }
             return text.leftURL == leftURL && text.rightURL == rightURL
         }) {
             active = match.id
@@ -582,7 +648,7 @@ final class Workspace: ObservableObject {
                 versions[.right] = rightEntry.rightVersion
             }
             makeText(left: leftURL, right: rightURL, leftMissing: leftURL != nil && leftEntry.left == nil, rightMissing: rightURL != nil && rightEntry.right == nil,
-                     parent: id, folder: folder, relativePaths: [leftEntry.path, rightEntry.path], excluded: excluded,
+                     parent: id, folder: folder, relativePaths: (leftEntry.path, rightEntry.path), excluded: excluded,
                      initialVersions: versions)
         }
     }
@@ -596,27 +662,51 @@ final class Workspace: ObservableObject {
         case .folders(let folder):
             await folder.close()
         }
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        tabs.remove(at: index)
+        guard let index = tabs.firstIndex(where: { $0.sessionIdentity == tab.sessionIdentity }) else { return }
+        let closedTab = tabs.remove(at: index)
+        if case .folders(let folder) = closedTab.payload {
+            for child in tabs where child.folderBinding?.owner === folder {
+                child.folderBinding?.closedDefinition = (closedTab.definitionID ?? closedTab.id, closedTab.revision)
+            }
+        }
         if active == id { active = tab.parent.flatMap { parent in tabs.first { $0.id == parent }?.id } ?? tabs.last?.id }
     }
 
-    func prepareWindowClose() async -> (() async -> Void)? {
+    @MainActor
+    struct PreparedClose {
+        fileprivate let workspace: Workspace
+        fileprivate let sessions: [ObjectIdentifier]
+        fileprivate let folders: [FolderSession]
+        fileprivate let textDecisions: [() -> Void]
+
+        var hasCurrentSessions: Bool { workspace.tabs.map(\.sessionIdentity) == sessions }
+        var isReady: Bool { hasCurrentSessions && !folders.contains(where: \.copying) }
+
+        func stopCopies() async {
+            for folder in folders where folder.copying { await folder.stopCopyForClose() }
+        }
+
+        func commit() {
+            for decision in textDecisions { decision() }
+            for folder in folders { folder.finishClosing() }
+        }
+    }
+
+    func prepareWindowClose() async -> PreparedClose? {
         let snapshot = tabs
-        var discarded: [() -> Void] = []
+        var folders: [FolderSession] = []
+        var decisions: [() -> Void] = []
         for tab in snapshot {
-            if case .text(let text) = tab.payload {
+            switch tab.payload {
+            case .text(let text):
                 guard let commit = await text.prepareToClose() else { return nil }
-                discarded.append(commit)
+                decisions.append(commit)
+            case .folders(let folder):
+                folders.append(folder)
             }
         }
-        guard tabs.map(\.id) == snapshot.map(\.id) else { return nil }
-        return {
-            for commit in discarded { commit() }
-            for tab in snapshot {
-                if case .folders(let folder) = tab.payload { await folder.close() }
-            }
-        }
+        let approval = PreparedClose(workspace: self, sessions: snapshot.map(\.sessionIdentity), folders: folders, textDecisions: decisions)
+        return approval.hasCurrentSessions ? approval : nil
     }
 
     func releaseTextBindings() {
@@ -687,21 +777,23 @@ final class Workspace: ObservableObject {
 
     func open(_ record: SessionRecord) {
         let otherWindows: [(Workspace, NSWindow?)] = (NSApp?.windows ?? []).compactMap { window in
-            guard let other = (window.delegate as? WindowGuard)?.workspace, other !== self else { return nil }
+            guard let other = (window.delegate as? WindowGuard)?.workspace, other !== self, other.registry === registry else { return nil }
             return (other, window)
         }
+        let workspaces = [(self, nil as NSWindow?)] + otherWindows
+        func reveal(_ window: NSWindow?) {
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+            window?.makeKeyAndOrderFront(nil)
+        }
         var restoration = record
-        for (owner, window) in [(self, nil)] + otherWindows {
+        for (owner, window) in workspaces {
             let matching = owner.tabs.first { tab in
                 let sessionID = record.name == nil ? tab.id : tab.definitionID
                 return sessionID == record.id && tab.matchesLiveContents(of: record)
             }
             if let tab = matching {
                 owner.active = tab.id
-                if let window {
-                    if window.isMiniaturized { window.deminiaturize(nil) }
-                    window.makeKeyAndOrderFront(nil)
-                }
+                reveal(window)
                 library.markOpened(record)
                 return
             }
@@ -733,14 +825,19 @@ final class Workspace: ObservableObject {
         do {
             let left = try resolve(record.left, missing: record.leftWasMissing)
             let right = try resolve(record.right, missing: record.rightWasMissing)
+            var owner = self
             if record.kind == .folders {
-                makeFolders(left: left, right: right, restoring: restoration)
+                if let (workspace, window) = workspaces.first(where: { !$0.0.survivingChildren(of: record, left: left, right: right).isEmpty }) {
+                    owner = workspace
+                    reveal(window)
+                }
+                guard owner.makeFolders(left: left, right: right, restoring: record, tabID: restoration.id) else { return }
             } else {
                 makeText(left: left, right: right, leftMissing: record.leftWasMissing, rightMissing: record.rightWasMissing, restoring: restoration)
             }
             if record.name != nil {
-                if let index = tabs.firstIndex(where: { $0.id == restoration.id }) {
-                    tabs[index].definitionID = record.id
+                if let index = owner.tabs.firstIndex(where: { $0.id == restoration.id }) {
+                    owner.tabs[index].definitionID = record.id
                 }
                 library.markOpened(record)
             }
@@ -813,7 +910,7 @@ final class Workspace: ObservableObject {
         case .text(let model):
             let left = model.leftURL.map(SavedPath.init)
             let right = model.rightURL.map(SavedPath.init)
-            return SessionRecord(id: tab.id, name: tab.name, kind: .text, left: left, right: right, leftWasMissing: model.pane(.left).missing, rightWasMissing: model.pane(.right).missing, textSettings: model.settings, inheritedTextProtection: tab.inheritedGuard)
+            return SessionRecord(id: tab.id, name: tab.name, kind: .text, left: left, right: right, leftWasMissing: model.pane(.left).missing, rightWasMissing: model.pane(.right).missing, textSettings: model.settings, inheritedTextProtection: model.settings.inheritedGuard)
         }
     }
 }

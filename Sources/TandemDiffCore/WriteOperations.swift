@@ -44,6 +44,10 @@ public enum WriteTarget: Sendable {
     case absent
 }
 
+public struct InstalledWriteFailure: ComparisonFailure {
+    public let diagnostic = DiagnosticText("The file was installed, but its final state could not be verified. Inspect the destination before retrying.", "文件已写入，但无法核实最终状态。请检查目标后再重试。")
+}
+
 public struct WriteAbsence: Sendable {
     fileprivate let path: Data
     fileprivate let ancestry: [DiskIdentity]
@@ -179,7 +183,11 @@ private struct CopyInputs {
 }
 
 public actor FileWriter {
-    public init() {}
+    enum Checkpoint { case staged, installed }
+    private let checkpoint: (@Sendable (Checkpoint, URL) throws -> Void)?
+
+    public init() { checkpoint = nil }
+    init(checkpoint: @escaping @Sendable (Checkpoint, URL) throws -> Void) { self.checkpoint = checkpoint }
 
     /// Use each prefix of this key to find collisions between planned path components.
     public static func destinationKey(_ url: URL, root: URL) throws -> [String] {
@@ -265,6 +273,12 @@ public actor FileWriter {
 
     private func withParent(of destination: URL, observed: WriteDirectory, batch: WriteBatch? = nil, perform: (WriteDirectory) throws -> Void) throws {
         var created = [(parent: WriteHandle, name: String, edge: CreatedDirectory)]()
+        func rememberCreatedDirectories() {
+            if let batch {
+                let edges = created.map(\.edge)
+                batch.directories.withLock { $0.formUnion(edges) }
+            }
+        }
         do {
             var parent = observed
             for name in observed.missing {
@@ -283,10 +297,9 @@ public actor FileWriter {
             }
             try WriteDirectory.walk(destination.deletingLastPathComponent()).verifyPrefix(parent.identities)
             try perform(parent)
-            if let batch {
-                let edges = created.map(\.edge)
-                batch.directories.withLock { $0.formUnion(edges) }
-            }
+        } catch let error as InstalledWriteFailure {
+            rememberCreatedDirectories()
+            throw error
         } catch {
             for entry in created.reversed() {
                 if let actual = try? entry.parent.entry(entry.name), DiskIdentity(actual) == entry.edge.child {
@@ -295,6 +308,7 @@ public actor FileWriter {
             }
             throw error
         }
+        rememberCreatedDirectories()
     }
 
     private func coordinated(source: URL?, destination: URL, operation: () throws -> Void) throws {
@@ -347,6 +361,7 @@ public actor FileWriter {
         }
         try payload.stage(into: stage)
         if let target { try target.metadata.apply(to: stage, from: target.file) }
+        try checkpoint?(.staged, url)
         try checked(fsync(stage.fd), .init("Flush staged file", "同步暂存文件"))
         let staged = try stage.info()
         if let target, try !WriteFileMetadata(stage).preservesMetadata(of: target.metadata) { throw staleFile() }
@@ -357,6 +372,7 @@ public actor FileWriter {
         let flags = version == nil ? UInt32(RENAME_EXCL) : 0
         try checked(renameatx_np(directory.fd, stagedName, directory.fd, name, flags), .init("Install “\(name)”", "写入“\(name)”"))
         do {
+            try checkpoint?(.installed, url)
             let current = try WriteDirectory.walk(url.deletingLastPathComponent())
             try current.verifyPrefix(parent.identities)
             guard let final = try current.handle.entry(name), DiskIdentity(final) == stageID,
@@ -364,7 +380,7 @@ public actor FileWriter {
                   final.st_mtimespec.tv_sec == staged.st_mtimespec.tv_sec,
                   final.st_mtimespec.tv_nsec == staged.st_mtimespec.tv_nsec else { throw staleFile() }
         } catch {
-            throw WriteFailure(.init("The file was installed, then its path or contents changed. Inspect the destination before retrying.", "文件写入后，其路径或内容已变化。请检查目标后再重试。"))
+            throw InstalledWriteFailure()
         }
     }
 }

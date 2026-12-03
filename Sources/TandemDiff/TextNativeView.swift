@@ -44,6 +44,7 @@ private final class ComparisonTextView: NSTextView {
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard isEditable else { return }
         super.insertText(string, replacementRange: replacementRange)
         finishCompositionIfNeeded()
     }
@@ -380,51 +381,63 @@ struct TextNativeView: NSViewRepresentable {
         private weak var editor: ComparisonTextView?
         private weak var scroll: NSScrollView?
         private weak var gutter: TextHunkGutter?
-        private var originalComposition: String?
+        private var compositionOwner: UUID?
         private var nav = -1
         private var viewportUpdatePending = false
 
         init(model: TextSessionModel, side: TextSide) { self.model = model; self.side = side }
 
         fileprivate func attach(_ view: ComparisonTextView, scroll: NSScrollView, gutter: TextHunkGutter) {
+            model.editors[side]?.detach()
             editor = view; self.scroll = scroll; self.gutter = gutter
             view.delegate = self
             view.onFocus = { [weak self] in guard let self else { return }; self.model.focus(self.side) }
-            view.onHistory = { [weak self] redo in guard let self else { return }; self.model.history(self.side, redo: redo); self.render() }
+            view.onHistory = { [weak self] redo in
+                guard let self else { return }
+                if currentProjection != nil { model.history(side, redo: redo) }
+                render()
+            }
             view.onFold = { [weak self] in self?.model.revealFold($0); self?.render() }
             view.onComposition = { [weak self] begins in self?.composition(begins) }
-            model.focusEditor[side] = { [weak self] in
+            model.editors[side] = TextEditorActions(focus: { [weak self] in
                 guard let self, let editor, let window = editor.window else { return }
                 render()
                 window.makeFirstResponder(editor)
-            }
-            model.scrollToY[side] = { [weak self] y in
+            }, scroll: { [weak self] y in
                 guard let scroll = self?.scroll else { return }
                 let clip = scroll.contentView
                 let target = min(y, max(0, (scroll.documentView?.bounds.height ?? 0) - clip.bounds.height))
                 guard abs(clip.bounds.minY - target) > 0.5 else { return }
                 clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
                 scroll.reflectScrolledClipView(clip)
-            }
-            model.revealSelection[side] = { [weak self] range in
+            }, reveal: { [weak self] range in
                 guard let self else { return }
-                self.render()
-                guard let editor = self.editor, !editor.ownsComposition, NSMaxRange(range) <= editor.string.utf16.count else { return }
+                render()
+                guard let editor, !editor.ownsComposition, NSMaxRange(range) <= editor.string.utf16.count else { return }
                 editor.rendering = true
                 editor.setSelectedRange(range); editor.scrollRangeToVisible(range)
                 editor.rendering = false
-            }
+            }, detach: { [weak self] in self?.detach() })
             scroll.contentView.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
             render()
         }
 
         func detach() {
+            guard let editor else { return }
+            self.editor = nil
             NotificationCenter.default.removeObserver(self)
-            if editor?.ownsComposition == true { model.endComposition(side) }
-            model.scrollToY[side] = nil
-            model.revealSelection[side] = nil
-            model.focusEditor[side] = nil
+            model.editors[side] = nil
+            editor.delegate = nil
+            editor.onComposition = nil
+            editor.onFocus = nil
+            editor.onHistory = nil
+            editor.onFold = nil
+            editor.isEditable = false
+            if let owner = compositionOwner {
+                compositionOwner = nil
+                DispatchQueue.main.async { [model, side] in model.endComposition(side, owner: owner) }
+            }
         }
 
         @objc private func scrolled() {
@@ -471,7 +484,7 @@ struct TextNativeView: NSViewRepresentable {
 
         func render() {
             gutter?.needsLayout = true
-            guard let editor, !editor.ownsComposition, !editor.hasMarkedText(), model.composing.isEmpty else { return }
+            guard let editor, !editor.ownsComposition, !editor.hasMarkedText(), model.composing.isEmpty || editor.projection == nil else { return }
             let p = model.pane(side), projection = p.projection
             editor.isEditable = model.editable(side)
             let changed = editor.projection !== projection || editor.characterDetails !== model.characterDetails
@@ -493,15 +506,21 @@ struct TextNativeView: NSViewRepresentable {
             editor.needsDisplay = true; scroll?.verticalRulerView?.needsDisplay = true
         }
 
+        private var currentProjection: TextProjection? {
+            guard let editor, editor.window != nil, let projection = editor.projection, projection === model.pane(side).projection else { return nil }
+            return projection
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let editor, !editor.rendering, !editor.ownsComposition, !editor.hasMarkedText(), editor.projection === model.pane(side).projection else { return }
+            guard let editor, !editor.rendering, !editor.ownsComposition, !editor.hasMarkedText(), currentProjection != nil else { return }
             model.select(side, display: editor.selectedRange(), multiple: editor.selectedRanges.count > 1, updateFocus: editor.window?.firstResponder === editor)
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
-            guard let editor, !editor.rendering else { return true }
-            if editor.ownsComposition || editor.hasMarkedText() { return true }
-            guard let replacementString, let projection = editor.projection, let raw = projection.rawRange(affectedCharRange) else {
+            guard let editor, textView === editor, editor.window != nil else { return false }
+            if editor.rendering || editor.ownsComposition || editor.hasMarkedText() { return true }
+            guard let projection = currentProjection else { render(); return false }
+            guard let replacementString, let raw = projection.rawRange(affectedCharRange) else {
                 model.statusMessage = .init("Reveal folded rows or select editable text.", "请展开折叠行或选择可编辑文本。")
                 return false
             }
@@ -511,10 +530,22 @@ struct TextNativeView: NSViewRepresentable {
 
         private func composition(_ begins: Bool) {
             guard let editor else { return }
-            if begins { originalComposition = editor.string; model.beginComposition(side); return }
-            defer { originalComposition = nil; model.endComposition(side); render() }
-            guard let original = originalComposition else { return }
-            let old = original as NSString, new = editor.string as NSString
+            if begins {
+                if currentProjection != nil, model.editable(side) {
+                    compositionOwner = model.beginComposition(side)
+                }
+                return
+            }
+            defer {
+                if let owner = compositionOwner { model.endComposition(side, owner: owner) }
+                compositionOwner = nil
+                render()
+            }
+            guard compositionOwner != nil, let projection = currentProjection else {
+                editor.projection = nil
+                return
+            }
+            let old = projection.string as NSString, new = editor.string as NSString
             var prefix = 0
             while prefix < min(old.length, new.length) && old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
             if prefix == old.length && prefix == new.length { return }
@@ -523,8 +554,8 @@ struct TextNativeView: NSViewRepresentable {
             while a > prefix && b > prefix && old.character(at: a - 1) == new.character(at: b - 1) { a -= 1; b -= 1 }
             if a < old.length && UTF16.isTrailSurrogate(old.character(at: a)) { a += 1; b += 1 }
             let display = NSRange(location: prefix, length: a - prefix)
-            guard let raw = editor.projection?.rawRange(display), model.edit(side, raw: raw, replacement: new.substring(with: NSRange(location: prefix, length: b - prefix))) else {
-                editor.rendering = true; editor.string = original; editor.rendering = false
+            guard let raw = projection.rawRange(display), model.edit(side, raw: raw, replacement: new.substring(with: NSRange(location: prefix, length: b - prefix))) else {
+                editor.projection = nil
                 return
             }
         }

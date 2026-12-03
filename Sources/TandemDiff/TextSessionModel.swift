@@ -91,6 +91,13 @@ final class TextPane {
     }
 }
 
+struct TextEditorActions {
+    let focus: () -> Void
+    let scroll: (CGFloat) -> Void
+    let reveal: (NSRange) -> Void
+    let detach: () -> Void
+}
+
 @MainActor
 final class TextSessionModel: ObservableObject {
     private final class CloseReservation {
@@ -123,7 +130,8 @@ final class TextSessionModel: ObservableObject {
     @Published var term = ""
     @Published var replacement = ""
     @Published var caseSensitive = true
-    @Published private(set) var composing = Set<TextSide>()
+    @Published private var compositionOwners = [TextSide: UUID]()
+    var composing: Dictionary<TextSide, UUID>.Keys { compositionOwners.keys }
     @Published private(set) var navigation = 0
     private var revealed = IndexSet()
     private var pendingFind: (TextSide, NSRange)?
@@ -131,9 +139,7 @@ final class TextSessionModel: ObservableObject {
     private var generation = 0
     private var equivalentPanes = false
     private var scrollSync = false
-    var scrollToY = [TextSide: (CGFloat) -> Void]()
-    var revealSelection = [TextSide: (NSRange) -> Void]()
-    var focusEditor = [TextSide: () -> Void]()
+    var editors = [TextSide: TextEditorActions]()
     var leftURL: URL? { pane(.left).url }
     var rightURL: URL? { pane(.right).url }
     var leftRoot: URL? { get { pane(.left).root } set { pane(.left).root = newValue } }
@@ -356,7 +362,7 @@ final class TextSessionModel: ObservableObject {
 
     func focus(_ side: TextSide, moveKeyboardFocus: Bool = false) {
         if side != focused { focused = side }
-        if moveKeyboardFocus { focusEditor[side]?() }
+        if moveKeyboardFocus { editors[side]?.focus() }
     }
     func select(_ side: TextSide, display: NSRange, multiple: Bool, updateFocus: Bool) {
         guard updateFocus, composing.isEmpty else { return }
@@ -374,7 +380,7 @@ final class TextSessionModel: ObservableObject {
     func revealFold(_ range: Range<Int>) { revealed.insert(integersIn: range); project() }
     func syncedScroll(_ side: TextSide, y: CGFloat) {
         guard !scrollSync, composing.isEmpty else { return }
-        scrollSync = true; scrollToY[side.other]?(y); scrollSync = false
+        scrollSync = true; editors[side.other]?.scroll(y); scrollSync = false
     }
 
     func go(_ row: Int) {
@@ -389,7 +395,7 @@ final class TextSessionModel: ObservableObject {
             if let record = p.projection.rows.first(where: { $0.aligned == row }) {
                 let range = NSRange(location: record.offset, length: 0)
                 p.select(display: range)
-                revealSelection[side]?(range)
+                editors[side]?.reveal(range)
             }
         }
     }
@@ -411,12 +417,18 @@ final class TextSessionModel: ObservableObject {
         if let next { go(next.lowerBound) }
     }
 
-    func beginComposition(_ side: TextSide) {
-        guard !composing.contains(side) else { return }
-        composing.insert(side)
+    func beginComposition(_ side: TextSide) -> UUID {
+        let owner = UUID()
+        compositionOwners[side] = owner
         generation += 1; job?.cancel(); aligning = false
+        return owner
     }
-    func endComposition(_ side: TextSide) { composing.remove(side); compare() }
+
+    func endComposition(_ side: TextSide, owner: UUID) {
+        guard compositionOwners[side] == owner else { return }
+        compositionOwners[side] = nil
+        compare()
+    }
 
     @discardableResult
     func edit(_ side: TextSide, raw: NSRange, replacement: String) -> Bool {
@@ -536,17 +548,23 @@ final class TextSessionModel: ObservableObject {
         if hit.location == NSNotFound { hit = fresh.range(of: term, options: options) }
         guard hit.location != NSNotFound else { statusMessage = .init("No matches", "无匹配项"); return }
         p.selection = hit
-        if let map = alignment { revealMatch(side, hit: hit, in: map); project() }
-        else { pendingFind = (side, hit) }
+        if let map = alignment {
+            if revealMatch(side, hit: hit, in: map) { project() }
+        } else { pendingFind = (side, hit) }
         navigation += 1
-        if let display = p.displaySelection { revealSelection[side]?(display) }
+        if let display = p.displaySelection { editors[side]?.reveal(display) }
     }
 
-    private func revealMatch(_ side: TextSide, hit: NSRange, in map: TandemDiffCore.TextAlignment) {
-        let content = pane(side).buffer.content
-        guard let first = content.line(atOffset: hit.location), let last = content.line(atOffset: NSMaxRange(hit) - 1) else { return }
+    @discardableResult
+    private func revealMatch(_ side: TextSide, hit: NSRange, in map: TandemDiffCore.TextAlignment) -> Bool {
+        let p = pane(side), content = p.buffer.content
+        guard let first = content.line(atOffset: hit.location), let last = content.line(atOffset: NSMaxRange(hit) - 1) else { return false }
         let hits = map.rows.indices.filter { map.rows[$0][side].map { (first...last).contains($0) } ?? false }
-        if let start = hits.first, let end = hits.last { revealed.insert(integersIn: start..<(end + 1)); activeRow = start }
+        guard let start = hits.first, let end = hits.last else { return false }
+        let rows = start..<(end + 1)
+        revealed.insert(integersIn: rows)
+        activeRow = start
+        return p.projection.rows.contains { $0.fold?.overlaps(rows) == true }
     }
 
     private func paneLabel(_ side: TextSide) -> DiagnosticText {
@@ -685,6 +703,10 @@ final class TextSessionModel: ObservableObject {
         }
     }
 
+    var readSavedBaseline: (URL) async throws -> WriteBaseline = { url in
+        try await Task.detached { try WriteBaseline.read(url, maxBytes: TextBuffer.maxBytes) }.value
+    }
+
     @discardableResult
     func save(_ side: TextSide, asNew: Bool = false, forResolution: Bool = false,
               chooseDestination: @MainActor (TextSide, URL?, TextKind) -> (url: URL, format: TextKind)? = TextSavePanel.choose) async -> Bool {
@@ -732,19 +754,27 @@ final class TextSessionModel: ObservableObject {
                 return false
             }
             try await writer.save(bytes, to: url, expecting: target, root: destinationRoot, absence: absence)
-            let committed = try await Task.detached { try WriteBaseline.read(url, maxBytes: TextBuffer.maxBytes) }.value
+            defer { onSaved(url) }
+            let committed: WriteBaseline
+            do { committed = try await readSavedBaseline(url) }
+            catch {
+                statusMessage = DiagnosticText("Could not reopen the file after saving. Your edits are still available.", "保存后无法重新打开文件。编辑仍保留在窗格中。").appending(error.comparisonDiagnostic)
+                return false
+            }
             guard committed.data == bytes else {
                 statusMessage = .init("The file changed after saving. Your edits are still available.", "保存后文件又被更改。编辑仍保留在窗格中。")
-                onSaved(url)
                 return false
             }
             p.url = url; p.baseline = committed; p.missing = false; p.error = nil
             if !original { p.root = nil }
             p.buffer.markSaved(as: format)
             onFileAccessed(url)
-            onSaved(url)
             statusMessage = .init("Saved " + url.path, "已保存 " + url.path)
             return true
+        } catch let error as InstalledWriteFailure {
+            onSaved(url)
+            statusMessage = error.diagnostic
+            return false
         } catch { statusMessage = error.comparisonDiagnostic; return false }
     }
 }
@@ -802,6 +832,10 @@ extension TextSessionModel {
             guard destinationAvailable(), await decision(side, forReservation: true) != .cancel,
                   pane(side) === p, p.buffer === previous, previous.revision == revision,
                   !locked(side), destinationAvailable() else { return }
+            guard try FileVersion.read(url) == baseline.version else {
+                statusMessage = .init("The file changed before it opened. Open it again to read the current version.", "文件在打开前已更改。请重新打开以读取当前版本。")
+                return
+            }
             p.url = url; p.root = nil; p.baseline = baseline; p.missing = false; p.error = nil; p.buffer = buffer
             p.selection = NSRange(); edited(side)
             onFileAccessed(url)
