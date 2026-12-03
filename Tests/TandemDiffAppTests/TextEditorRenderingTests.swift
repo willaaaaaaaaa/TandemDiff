@@ -358,6 +358,8 @@ final class TextEditorRenderingTests: XCTestCase {
         XCTAssertEqual(model.pane(.left).buffer.content.string, "A\u{2028}B日本C")
         model.history(.left, redo: false)
         for _ in 0..<200 where model.aligning { try await Task.sleep(for: .milliseconds(10)) }
+        // A model-level undo bypasses the editor's synchronous render; focus refreshes it so the composition binds an owner.
+        model.editors[.left]?.focus()
         editor.setSelectedRange(NSRange(location: 1, length: 0))
         editor.setMarkedText("↵", selectedRange: markedCaret, replacementRange: implicit)
         XCTAssertEqual(editor.accessibilityValue(), "A↵\u{2028}BC")
