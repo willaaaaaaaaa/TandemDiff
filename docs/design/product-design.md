@@ -1,8 +1,3 @@
----
-updated: 2026-12-11
-status: implemented
----
-
 # Product and technical design
 
 TandemDiff compares two local folders or two local text files on macOS. A folder comparison reports the bytes on disk. A text comparison aligns two editable buffers and saves each side independently. A folder copy writes whole-file bytes in a chosen direction after you review the destination paths. See [compatibility and releases](compatibility.md) for platform coverage and [acceptance checks](acceptance.md) for reproducible examples.
