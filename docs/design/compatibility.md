@@ -1,8 +1,3 @@
----
-updated: 2026-12-11
-status: implemented
----
-
 # Compatibility and distribution
 
 | | TandemDiff |

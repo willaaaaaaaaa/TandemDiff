@@ -1,8 +1,3 @@
----
-updated: 2026-12-11
-status: implemented
----
-
 # Visual style
 
 The [TandemDiff icon](../../assets/TandemDiff.png) pairs two teal tracks on porcelain. The orange bend marks their point of divergence. The comparison views reserve most of their space for file names and text. Home uses paired folders and paired pages to distinguish the two launchers.

@@ -1,8 +1,3 @@
----
-updated: 2026-12-11
-status: implemented
----
-
 # Acceptance checks
 
 Run the [core](../../Tests/TandemDiffCoreTests/) and [app](../../Tests/TandemDiffAppTests/) tests from a checkout.
