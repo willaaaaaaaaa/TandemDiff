@@ -5,15 +5,19 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    permissions:
+      contents: write
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Run tests
+        run: swift test
       - name: Build and verify the Universal app
         run: |
           ./script/build_and_run.sh --universal --build-only
@@ -47,8 +51,12 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           asset="TandemDiff-$version-universal-macos.zip"
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"; then
-            gh release upload "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --title "TandemDiff $version" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          release_draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [[ "$release_draft" == "false" ]]; then
+            echo "Published release $GITHUB_REF_NAME already exists; publish a new version tag instead of overwriting published assets." >&2
+            exit 1
+          elif [[ "$release_draft" == "true" ]]; then
+            echo "Draft release $GITHUB_REF_NAME already exists from an incomplete run; delete the draft release in GitHub and re-run this workflow." >&2
+            exit 1
           fi
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --title "TandemDiff $version" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"

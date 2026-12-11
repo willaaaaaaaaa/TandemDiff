@@ -1,3 +1,8 @@
+---
+updated: 2026-12-11
+status: implemented
+---
+
 # Compatibility and distribution
 
 | | TandemDiff |
@@ -9,7 +14,7 @@
 | Open runtime checks | Interactive use on an Intel Mac and running TandemDiff on macOS 14. Reports from either environment are welcome. |
 | Input storage | Local APFS. Copy inputs out of network shares and cloud-managed folders before comparing them. |
 
-The minimum OS comes from the [package manifest](../Package.swift) and the app bundle. A Mac must run a compatible macOS version and have a CPU architecture included in the build. The project uses Apple frameworks and has no external Swift package dependencies.
+The minimum OS comes from the [package manifest](../../Package.swift) and the app bundle. A Mac must run a compatible macOS version and have a CPU architecture included in the build. The project uses Apple frameworks and has no external Swift package dependencies.
 
 ## Verify a build
 
@@ -30,14 +35,14 @@ The expected architectures are `arm64` and `x86_64`, with `minos 14.0` on both s
 
 ## Prepare release notes
 
-1. Review the entries under [Unreleased](../CHANGELOG.md#unreleased). Combine duplicates and keep one bullet per user-visible change. Use headings such as `Added`, `Changed`, and `Fixed` when they have entries.
-2. Before tagging a release, check the app version (`CFBundleShortVersionString`) and build number (`CFBundleVersion`) in the [build script](../script/build_and_run.sh). Confirm the built app’s `Contents/Info.plist` contains those values.
+1. Review the entries under [Unreleased](../../CHANGELOG.md#unreleased). Combine duplicates and keep one bullet per user-visible change. Use headings such as `Added`, `Changed`, and `Fixed` when they have entries.
+2. Before tagging a release, check the app version (`CFBundleShortVersionString`) and build number (`CFBundleVersion`) in the [build script](../../script/build_and_run.sh). Confirm the built app’s `Contents/Info.plist` contains those values.
 3. Rename the completed section to `X.Y.Z (YYYY-MM-DD)` using the app version and the release date. Keep released versions in descending order and use the matching `vX.Y.Z` tag.
 4. Keep a fresh `Unreleased` heading at the top for the next change, then push the matching `vX.Y.Z` tag. The Release workflow builds from the tag and uses that section as the GitHub Release description.
 
 ## Distributing a binary
 
-The build script ad hoc signs the local app. Pushing a `vX.Y.Z` tag runs the Release workflow, which builds the Universal app from the tagged source on a GitHub-hosted Apple silicon runner (macOS 15), verifies the signature, both CPU architectures, and `minos 14.0`, and publishes a ZIP of the app with its SHA-256 checksum to the GitHub Release described by the changelog section for that version. Apple has not notarized the ad hoc signed release downloads. Signing with Developer ID and notarizing needs a signing identity in repository secrets. Until one is configured, releases stay ad hoc signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+The build script ad hoc signs the local app. Pushing a `vX.Y.Z` tag runs the Release workflow, which runs `swift test`, builds the Universal app from the tagged source on a GitHub-hosted Apple silicon runner (macOS 15), verifies the signature, both CPU architectures, and `minos 14.0`, and publishes a ZIP of the app with its SHA-256 checksum to a new GitHub Release described by the changelog section for that version (failing fast rather than overwriting assets if the release tag already exists; if a previous run failed mid-upload and left an unpublished draft, delete that draft release in GitHub and re-run the workflow). Apple has not notarized the ad hoc signed release downloads. Signing with Developer ID and notarizing needs a signing identity in repository secrets. Until one is configured, releases stay ad hoc signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ### First launch
 
