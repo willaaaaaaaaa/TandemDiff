@@ -1,28 +1,49 @@
-# TandemDiff development guide
+# TandemDiff
 
-TandemDiff compares two local folders or text files on macOS. Use the [supported inputs and product scope](docs/design.md#inputs-and-scope) when evaluating a feature request. For a new write operation, describe which paths it can change and how the user reviews the change.
+Native macOS 14.0+ Swift app for two-way comparison and selective editing of local APFS folders and text files; binary diffing, archive inspection, directory mirroring or deletion, remote paths, and three-way merges are out of scope.
 
-## Where to make changes
+- **Stack and layout**: Swift 5.10 (`Package.swift`), Apple frameworks only (zero external Swift package dependencies). [`TandemDiffCore`](Sources/TandemDiffCore/) owns local APFS access, scanning, text codecs, alignment, and filesystem writes (tested in [`TandemDiffCoreTests`](Tests/TandemDiffCoreTests/)). [`TandemDiff`](Sources/TandemDiff/) owns SwiftUI/AppKit UI, sessions, and workspace state (tested in [`TandemDiffAppTests`](Tests/TandemDiffAppTests/)). Bilingual UI labels live in [`AppSettings.swift`](Sources/TandemDiff/AppSettings.swift); core diagnostics live in [`DiagnosticText.swift`](Sources/TandemDiffCore/DiagnosticText.swift).
+- **Entry and docs**: Root `AGENTS.md` (`CLAUDE.md -> AGENTS.md` symlink) is the sole instruction file; canonical owners override summaries. `README.md` (English) and `README.zh-CN.md` (Simplified Chinese human mirror) cover end users; `AGENTS.md`, `CHANGELOG.md`, `SECURITY.md`, and `docs/design/` are English-only.
 
-- Put scanning, text comparison, and filesystem writes in [TandemDiffCore](Sources/TandemDiffCore). Cover these changes in [TandemDiffCoreTests](Tests/TandemDiffCoreTests).
-- Put windows, comparison sessions, and user interactions in [TandemDiff](Sources/TandemDiff). Cover these changes in [TandemDiffAppTests](Tests/TandemDiffAppTests).
-- Write new UI labels in English and Simplified Chinese using the existing [localization helpers](Sources/TandemDiff/AppSettings.swift). Use [DiagnosticText](Sources/TandemDiffCore/DiagnosticText.swift) for messages that the core returns to the app.
+## Business and access boundaries
 
-## File operations
+### Never
 
-Keep folder copies tied to the preview the user approved. Recheck the source and destination before writing. Excluded items stay protected from copying and editing even when the user reveals them.
+- **Unapproved or stale writes**: Never copy folders without matching the user-approved preview and rechecking source and destination state before writing; never allow copying or editing excluded items even when revealed; never drop unsaved edits in either text pane when a save fails.
+- **Legacy identifier traps**: Never rename `CFBundleIdentifier` (`org.margindiff.app` in [`script/build_and_run.sh`](script/build_and_run.sh)) or the Application Support session path (`MarginDiff/sessions.json` in [`Workspace.swift`](Sources/TandemDiff/Workspace.swift)); both intentionally preserve user preferences and saved sessions across app renames.
+- **Release contract and immutability**: Never alter the `## X.Y.Z (YYYY-MM-DD)` heading format parsed by [`.github/workflows/release.yml`](.github/workflows/release.yml) or overwrite assets on an already-published release tag.
+- **Secrets and unsafe test targets**: Never commit secrets, personal paths, or private keys; run manual filesystem write tests only against disposable files, never live user files.
 
-Save the two text panes independently. A failed save must leave that pane’s edits available. Use disposable files for write tests. See the [comparison and write rules](docs/design.md) and [acceptance fixtures](docs/acceptance.md).
+### Ask first
 
-## Verify a change
+- New features, new write operations (specify affected paths and user review flow), or changes to comparison, write, or session contracts (update [`docs/design/product-design.md`](docs/design/product-design.md) first).
+- Raising the minimum macOS target, changing signing or notarization setup, or adding external dependencies.
 
-- For comparison, write, or session changes, run `swift test`.
-- For a file operation fix, reproduce it with disposable files and check the resulting bytes on both sides. For a blocked write, also check that the destination kept its original contents or stayed absent.
-- For UI changes, run `./script/build_and_run.sh` and exercise the affected flow in the freshly built app. See the [visual style guide](docs/visual-style.md) for appearance and difference colors.
-- For packaging changes, run `./script/build_and_run.sh --universal --build-only`. Follow the [compatibility checks](docs/compatibility.md) to verify the signature, both CPU architectures, and the minimum macOS version.
+## Task-to-owner routing
 
-## Document a change
+Read the matching owner before designing, editing, or reviewing:
 
-- When a change adds a feature, fixes behavior a user can observe, or changes platform support, add a short entry under [Unreleased](CHANGELOG.md#unreleased) in the same change. Describe what the user can now do or what went wrong before. Tests, refactors, and CI changes with no user-visible effect can skip an entry.
-- If a change affects a documented workflow, update the [English](README.md) and [Chinese](README.zh-CN.md) READMEs together. Refresh a screenshot when it would otherwise show the old behavior.
-- When comparison or write rules change, update the [design](docs/design.md) and the corresponding [acceptance case](docs/acceptance.md). When preparing a release, follow the [release notes procedure](docs/compatibility.md#prepare-release-notes).
+| Scope or trigger | Owner |
+| --- | --- |
+| Local APFS policy, scanning, alignment, writes, sessions | [`docs/design/product-design.md`](docs/design/product-design.md) |
+| Reproducible fixtures, edge cases, performance benchmarks | [`docs/design/acceptance.md`](docs/design/acceptance.md) |
+| Appearance tokens, controls, diff colors, artwork | [`docs/design/visual-style.md`](docs/design/visual-style.md) |
+| Minimum OS, Universal build checks, release notes, ad hoc distribution | [`docs/design/compatibility.md`](docs/design/compatibility.md) |
+
+## Commands
+
+Run from repository root (`./script/build_and_run.sh --help` prints flags without building):
+
+| Task | Command |
+| --- | --- |
+| Targeted tests (core / app) | `swift test --filter TandemDiffCoreTests` · `swift test --filter TandemDiffAppTests` |
+| Full test suite | `swift test` |
+| Build, install to `/Applications/TandemDiff.app`, and launch | `./script/build_and_run.sh` |
+| Universal release bundle (writes `dist/TandemDiff.app`, no install) | `./script/build_and_run.sh --universal --build-only` |
+
+- **Manual write verification**: Reproduce file-operation fixes on disposable files and verify resulting bytes on both sides; for blocked writes, also verify the destination kept its original contents or stayed absent.
+
+## Definition of done
+
+- **Parity**: Update affected tests, English and Simplified Chinese UI labels ([`AppSettings.swift`](Sources/TandemDiff/AppSettings.swift)), [`CHANGELOG.md`](CHANGELOG.md#unreleased) (for user-visible features, fixes, or platform support changes; omit internal refactors, test-only, or CI-only changes), [`README.md`](README.md) and [`README.zh-CN.md`](README.zh-CN.md) (plus screenshots under [`assets/screenshots/`](assets/screenshots/) when documented UI or workflows change), and [`docs/design/`](docs/design/) (`updated` date) in the same change.
+- **Verification evidence**: Run `swift test`; exercise UI changes via `./script/build_and_run.sh` in the freshly built app; verify packaging changes via `./script/build_and_run.sh --universal --build-only` and the signature, `lipo`, and `vtool` checks in [`docs/design/compatibility.md`](docs/design/compatibility.md#verify-a-build). Report offline tests, local app checks, and unverified environments separately.

@@ -2,9 +2,9 @@
 
 [简体中文](README.zh-CN.md) · [Download](https://github.com/willaaaaaaaaa/TandemDiff/releases/latest) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md)
 
-TandemDiff is a native Mac app for comparing two copies of a folder or text file. Find the files that changed, open a pair side by side, and bring across just the edits you want to keep. Comparisons run locally.
+TandemDiff is a native Mac app for comparing two copies of a folder or text file. Find the files that changed, open a pair side by side, and bring across just the edits you want to keep. Comparisons run locally. TandemDiff focuses on two-way comparison of local APFS folders and text files; binary diffing, archive contents, directory mirroring or deletion, remote paths, and three-way merges are out of scope.
 
-![TandemDiff Home with the Release review session selected and launchers for folder and text comparisons](docs/screenshots/home.png)
+![TandemDiff Home with the Release review session selected and launchers for folder and text comparisons](assets/screenshots/home.png)
 
 Drop two folders or two text files onto Home, then confirm which one goes on the left. If you compare the same pair regularly, save the session. The next time you open it, TandemDiff restores the paths, filters, and selected folder row.
 
@@ -12,7 +12,7 @@ Drop two folders or two text files onto Home, then confirm which one goes on the
 
 Enter a folder on either side to browse it, expand subfolders, and open text files. Add the second folder to compare matching paths. In this example, `drafts.md` exists only in the baseline, `coast-path.md` is new in the release, and the two copies of `site.toml` differ. For eligible text files, TandemDiff compares the bytes on disk, even when the size and modification time match.
 
-![Baseline and Release folders side by side, with identical, different, left-only, and right-only entries](docs/screenshots/folders.png)
+![Baseline and Release folders side by side, with identical, different, left-only, and right-only entries](assets/screenshots/folders.png)
 
 Click an item on one side, then Command-click an item on the other. The items can have different names or appear on different rows. For two text files, press Return, click **Open**, or choose **Compare Selected Files** from the right-click menu. You can open the pair while the folder scan continues. For two folders, choose **Set as Base Folders on Both Sides** from the right-click menu after the scan completes.
 
@@ -26,7 +26,7 @@ Reopening a named folder comparison brings forward its surviving text editor’s
 
 Open a changed file directly from the folder view. In the example below, the theme changes from `paper` to `linen`. The overview on the left marks the changes. Select a changed line to see its character differences at the bottom.
 
-![Two versions of site.toml with inline highlights, an added setting, and arrows for copying each difference](docs/screenshots/files.png)
+![Two versions of site.toml with inline highlights, an added setting, and arrows for copying each difference](assets/screenshots/files.png)
 
 Click the arrow beside a difference to copy that block into the opposite pane. An arrow beside an empty block removes the corresponding lines from the other pane. You can undo the change or edit the text directly. Press Command-S to save the active pane. A transfer moves focus to its destination. You can also use the Save button beside either file path. By default, **Esc** takes you back to the selected folder row. To compare snippets, open a blank **Text Compare** session and paste into both panes.
 
@@ -56,11 +56,11 @@ swift test
 | Inputs | Local APFS folders. The editor accepts UTF-8 and BOM-tagged UTF-16, up to 16 MiB and 200,000 logical lines per side. Paired binary files are listed as **Not compared**. |
 | Interface | English and Simplified Chinese, with light and dark appearances. Change either in **TandemDiff → Settings**. |
 
-Local builds use an ad hoc signature. See [compatibility and distribution](docs/compatibility.md) for verification commands and binary release requirements.
+Local builds use an ad hoc signature. See [compatibility and distribution](docs/design/compatibility.md) for verification commands and binary release requirements.
 
 ## Contributing
 
-For a comparison bug, include the smallest pair of sample files that shows it, the result you expected, your macOS version, and your Mac’s CPU. The [development guide](AGENTS.md) lists the source modules and the checks to run for each kind of change. The [design](docs/design.md) explains the comparison and write rules, and the [acceptance checks](docs/acceptance.md) include cases you can reproduce.
+For a comparison bug, include the smallest pair of sample files that shows it, the result you expected, your macOS version, and your Mac’s CPU. The [development guide](AGENTS.md) lists the source modules and the checks to run for each kind of change. The [design](docs/design/product-design.md) explains the comparison and write rules, and the [acceptance checks](docs/design/acceptance.md) include cases you can reproduce. To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 

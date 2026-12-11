@@ -11,7 +11,7 @@
 
 ### Changed
 
-- `script/build_and_run.sh` now installs the app to `/Applications/TandemDiff.app`, removes the previous app bundle under this checkout’s `dist/`, and opens the installed app. `--build-only` still writes `dist/TandemDiff.app` for packaging.
+- `script/build_and_run.sh` now installs the app to `/Applications/TandemDiff.app`, removes the previous app bundle under this checkout’s `dist/`, and opens the installed app. `--build-only` still writes `dist/TandemDiff.app` for packaging, and `-h`/`--help` prints usage without building.
 
 ### Fixed
 

@@ -1,6 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+    cat <<'EOF'
+Usage: ./script/build_and_run.sh [--universal] [--build-only|--verify|--debug|--logs]
+       ./script/build_and_run.sh -h|--help
+
+Build TandemDiff.app, ad hoc sign it, and install/open it at /Applications/TandemDiff.app.
+Installing to /Applications/TandemDiff.app also removes this checkout's dist/TandemDiff.app.
+
+Options:
+  --universal   Build a release Universal binary (arm64 + x86_64) instead of a host debug build.
+  --build-only  Write dist/TandemDiff.app without installing to /Applications or launching.
+  --verify      Install, launch, and check that the TandemDiff process is running.
+  --debug       Install and launch under lldb.
+  --logs        Install, launch, and stream TandemDiff unified logs.
+  -h, --help    Show this help message and exit.
+EOF
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+    esac
+done
+
 cd "$(dirname "$0")/.."
 configuration=debug
 architectures=()
@@ -8,6 +35,14 @@ if [[ "${1:-}" == "--universal" ]]; then
     configuration=release
     architectures=(--arch arm64 --arch x86_64)
     shift
+fi
+case "${1:-}" in
+    ""|--build-only|--verify|--debug|--logs) ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+    usage >&2
+    exit 2
 fi
 bin_dir="$(swift build -c "$configuration" ${architectures[@]+"${architectures[@]}"} --show-bin-path)"
 swift build -c "$configuration" ${architectures[@]+"${architectures[@]}"}
@@ -93,5 +128,5 @@ case "${1:-}" in
             log stream --info --predicate 'process == "TandemDiff"'
         fi
         ;;
-    *) printf 'Usage: %s [--universal] [--build-only|--verify|--debug|--logs]\n' "$0" >&2; exit 2 ;;
+    *) usage >&2; exit 2 ;;
 esac

@@ -3,3 +3,6 @@
 .build/
 .swiftpm/
 dist/
+AGENTS.override.md
+CLAUDE.local.md
+.scratch/
