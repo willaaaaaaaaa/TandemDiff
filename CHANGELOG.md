@@ -2,16 +2,21 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-21)
+
 ### Added
 
 - Browse a folder and open its text files with just one side selected. Add a second folder to compare the two trees.
 - Copy an individual difference in either direction with the arrows beside its lines.
 - In Folder Compare, point at the source side and click the toolbar copy arrow to preview the transfer.
 - Command-click items on opposite sides of Folder Compare to compare two text files directly or set two folders as the comparison roots, even when their names differ.
+- Settings **About** tab with app version details, repository, release, and issue links, manual **Check for Updates…**, opt-in automatic GitHub Releases update checks (throttled to 24 hours, off by default), and one-click Homebrew upgrade command copy.
+- Homebrew Cask distribution support (`willaaaaaaaaa/tap/tandemdiff`) and `script/render_homebrew_cask.sh` generator.
 
 ### Changed
 
 - `script/build_and_run.sh` now installs the app to `/Applications/TandemDiff.app`, removes the previous app bundle under this checkout’s `dist/`, and opens the installed app. `--build-only` still writes `dist/TandemDiff.app` for packaging, and `-h`/`--help` prints usage without building.
+- Settings window now uses a native macOS preference toolbar with **General** and **About** tabs, paired with **About TandemDiff** and **Check for Updates…** entries in the app menu.
 
 ### Fixed
 

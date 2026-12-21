@@ -19,23 +19,38 @@ struct TandemDiffApp: App {
                 .preferredColorScheme(appearance.colorScheme)
         }
         .defaultSize(width: 1180, height: 760)
-        .commands { WorkspaceCommands() }
-
-        Settings {
-            AppSettingsView()
-                .environment(\.locale, language.locale)
-                .preferredColorScheme(appearance.colorScheme)
+        .commands {
+            WorkspaceCommands(
+                onShowAbout: { delegate.showSettings(tab: .about) },
+                onCheckForUpdates: { delegate.checkForUpdates() },
+                onShowSettings: { delegate.showSettings(tab: .general) }
+            )
         }
     }
 }
 
 @MainActor
 final class TandemDiffDelegate: NSObject, NSApplicationDelegate {
+    let updatePreferences = UpdatePreferences()
+    let updateChecker = UpdateChecker()
+    lazy var settingsController = SettingsWindowController(
+        updateChecker: updateChecker,
+        updatePreferences: updatePreferences
+    )
     private var checkingTermination = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        updateChecker.checkAutomaticallyIfEnabled(isEnabled: updatePreferences.autoCheckForUpdates)
+    }
+
+    func showSettings(tab: SettingsTab = .general) {
+        settingsController.show(tab: tab)
+    }
+
+    func checkForUpdates() {
+        settingsController.showAboutAndCheckForUpdates()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -253,14 +268,22 @@ struct SessionMenuItems: View {
 }
 
 private struct WorkspaceCommands: Commands {
+    let onShowAbout: () -> Void
+    let onCheckForUpdates: () -> Void
+    let onShowSettings: () -> Void
+
     @FocusedValue(\.workspace) private var workspace
     @FocusedBinding(\.homePanel) private var homePanel
     @FocusedObject private var folder: FolderSession?
     @FocusedObject private var text: TextSessionModel?
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button(L("About TandemDiff", "关于 TandemDiff")) { onShowAbout() }
+            Button(L("Check for Updates…", "检查更新…")) { onCheckForUpdates() }
+        }
         CommandGroup(replacing: .appSettings) {
-            SettingsLink { Text(L("Settings…", "设置…")) }
+            Button(L("Settings…", "设置…")) { onShowSettings() }
                 .keyboardShortcut(",")
         }
         CommandGroup(after: .newItem) {

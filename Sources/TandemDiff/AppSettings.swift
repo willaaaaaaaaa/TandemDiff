@@ -1,3 +1,4 @@
+import AppKit
 import TandemDiffCore
 import Observation
 import SwiftUI
@@ -10,8 +11,6 @@ enum AppLanguage: String, CaseIterable {
     var nativeName: String { self == .english ? "English" : "简体中文" }
 }
 
-// Reading the language while building a view registers that view for live updates.
-// UserDefaults also serves comparison diagnostics prepared on background queues.
 @Observable
 final class AppLocalization {
     static let shared = AppLocalization()
@@ -49,9 +48,17 @@ enum AppAppearance: String {
         case .dark: .dark
         }
     }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
 }
 
-struct AppSettingsView: View {
+struct GeneralSettingsPane: View {
     @Bindable private var localization = AppLocalization.shared
     @AppStorage("appAppearance") private var appearance = AppAppearance.system
     @AppStorage("newTabsBesideActive") private var newTabsBesideActive = false
@@ -63,37 +70,41 @@ struct AppSettingsView: View {
     @State private var saveError: String?
 
     var body: some View {
-        Form {
-            Section(L("General", "通用")) {
-                Picker(L("Language", "语言"), selection: $localization.language) {
-                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.nativeName).tag($0) }
-                }
-                Picker(L("Appearance", "外观"), selection: $appearance) {
-                    Text(L("System", "跟随系统")).tag(AppAppearance.system)
-                    Text(L("Light", "浅色")).tag(AppAppearance.light)
-                    Text(L("Dark", "深色")).tag(AppAppearance.dark)
-                }
-                .pickerStyle(.segmented)
-                Toggle(L("Open new tabs beside the active tab", "在当前标签页旁打开新标签页"), isOn: $newTabsBesideActive)
-            }
-            Section(L("Folder comparison", "文件夹比较")) {
-                Toggle(L("Alternate row backgrounds", "使用交替行背景色"), isOn: $folderUseStripes)
-                Toggle(L("Color folders to reflect their contents", "按内容为文件夹着色"), isOn: $folderColorIcons)
-                Toggle(L("Ask before comparing contents", "比较内容前询问"), isOn: $confirmContentCompare)
-            }
-            Section(L("Text comparison", "文本比较")) {
-                Toggle(L("Close files opened from a folder with Escape", "按 Esc 关闭从文件夹打开的文件比较"), isOn: $escapeClosesFileView)
-                Stepper(value: contextLines, in: 0...100) {
-                    LabeledContent(L("Context lines for new sessions", "新会话的上下文行数")) {
-                        Text(verbatim: String(contextLines.wrappedValue)).monospacedDigit()
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Form {
+                Section(L("General", "通用")) {
+                    Picker(L("Language", "语言"), selection: $localization.language) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.nativeName).tag($0) }
                     }
+                    Picker(L("Appearance", "外观"), selection: $appearance) {
+                        Text(L("System", "跟随系统")).tag(AppAppearance.system)
+                        Text(L("Light", "浅色")).tag(AppAppearance.light)
+                        Text(L("Dark", "深色")).tag(AppAppearance.dark)
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle(L("Open new tabs beside the active tab", "在当前标签页旁打开新标签页"), isOn: $newTabsBesideActive)
                 }
-                if let saveError { Text(saveError).foregroundStyle(.red) }
+                Section(L("Folder comparison", "文件夹比较")) {
+                    Toggle(L("Alternate row backgrounds", "使用交替行背景色"), isOn: $folderUseStripes)
+                    Toggle(L("Color folders to reflect their contents", "按内容为文件夹着色"), isOn: $folderColorIcons)
+                    Toggle(L("Ask before comparing contents", "比较内容前询问"), isOn: $confirmContentCompare)
+                }
+                Section(L("Text comparison", "文本比较")) {
+                    Toggle(L("Close files opened from a folder with Escape", "按 Esc 关闭从文件夹打开的文件比较"), isOn: $escapeClosesFileView)
+                    Stepper(value: contextLines, in: 0...100) {
+                        LabeledContent(L("Context lines for new sessions", "新会话的上下文行数")) {
+                            Text(verbatim: String(contextLines.wrappedValue)).monospacedDigit()
+                        }
+                    }
+                    if let saveError { Text(saveError).foregroundStyle(.red) }
+                }
             }
+            .formStyle(.grouped)
+            .frame(maxWidth: 540)
+            Spacer(minLength: 0)
         }
-        .formStyle(.grouped)
-        .frame(width: 500, height: 480)
-        .navigationTitle(L("Settings", "设置"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var contextLines: Binding<Int> {
