@@ -2,7 +2,7 @@
 
 Native macOS 14.0+ Swift app for two-way comparison and selective editing of local APFS folders and text files; binary diffing, archive inspection, directory mirroring or deletion, remote paths, and three-way merges are out of scope.
 
-- **Stack and layout**: Swift 5.10 (`Package.swift`), Apple frameworks only (zero external Swift package dependencies). [`TandemDiffCore`](Sources/TandemDiffCore/) owns local APFS access, scanning, text codecs, alignment, and filesystem writes (tested in [`TandemDiffCoreTests`](Tests/TandemDiffCoreTests/)). [`TandemDiff`](Sources/TandemDiff/) owns SwiftUI/AppKit UI, sessions, and workspace state (tested in [`TandemDiffAppTests`](Tests/TandemDiffAppTests/)). Bilingual UI labels live in [`AppSettings.swift`](Sources/TandemDiff/AppSettings.swift); core diagnostics live in [`DiagnosticText.swift`](Sources/TandemDiffCore/DiagnosticText.swift).
+- **Stack and layout**: Swift 5.10 (`Package.swift`), Apple frameworks only (zero external Swift package dependencies). [`TandemDiffCore`](Sources/TandemDiffCore/) owns local APFS access, scanning, text codecs, alignment, and filesystem writes (tested in [`TandemDiffCoreTests`](Tests/TandemDiffCoreTests/)). [`TandemDiff`](Sources/TandemDiff/) owns SwiftUI/AppKit UI, sessions, settings, About/update checks, and workspace state (tested in [`TandemDiffAppTests`](Tests/TandemDiffAppTests/)). Bilingual UI labels live in [`AppSettings.swift`](Sources/TandemDiff/AppSettings.swift); core diagnostics live in [`DiagnosticText.swift`](Sources/TandemDiffCore/DiagnosticText.swift).
 - **Entry and docs**: Root `AGENTS.md` (`CLAUDE.md -> AGENTS.md` symlink) is the sole instruction file; canonical owners override summaries. `README.md` (English) and `README.zh-CN.md` (Simplified Chinese human mirror) cover end users; `AGENTS.md`, `CHANGELOG.md`, `SECURITY.md`, and `docs/design/` are English-only.
 
 ## Business and access boundaries
@@ -25,10 +25,10 @@ Read the matching owner before designing, editing, or reviewing:
 
 | Scope or trigger | Owner |
 | --- | --- |
-| Local APFS policy, scanning, alignment, writes, sessions | [`docs/design/product-design.md`](docs/design/product-design.md) |
+| Local APFS policy, scanning, alignment, writes, sessions, settings, updates | [`docs/design/product-design.md`](docs/design/product-design.md) |
 | Reproducible fixtures, edge cases, performance benchmarks | [`docs/design/acceptance.md`](docs/design/acceptance.md) |
 | Appearance tokens, controls, diff colors, artwork | [`docs/design/visual-style.md`](docs/design/visual-style.md) |
-| Minimum OS, Universal build checks, release notes, ad hoc distribution | [`docs/design/compatibility.md`](docs/design/compatibility.md) |
+| Minimum OS, Universal build checks, release notes, Homebrew Cask | [`docs/design/compatibility.md`](docs/design/compatibility.md) |
 
 ## Commands
 
@@ -40,6 +40,7 @@ Run from repository root (`./script/build_and_run.sh --help` prints flags withou
 | Full test suite | `swift test` |
 | Build, install to `/Applications/TandemDiff.app`, and launch | `./script/build_and_run.sh` |
 | Universal release bundle (writes `dist/TandemDiff.app`, no install) | `./script/build_and_run.sh --universal --build-only` |
+| Render Homebrew Cask definition (`--help` prints flags) | `./script/render_homebrew_cask.sh --version X.Y.Z --sha256 <hex>` |
 
 - **Manual write verification**: Reproduce file-operation fixes on disposable files and verify resulting bytes on both sides; for blocked writes, also verify the destination kept its original contents or stayed absent.
 

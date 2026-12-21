@@ -70,6 +70,14 @@ The writer stages and verifies each file in its destination directory. An overwr
 
 Each file commits independently. Stopping a batch prevents further commits after the current item reaches a cancellation point. Completed items remain. Retry builds a new preview from the current disk state.
 
+## Settings and updates
+
+The app menu provides **About TandemDiff**, **Check for Updates…**, and **Settings…**. The Settings window uses a native macOS preference toolbar with **General** and **About** tabs. **General** controls language (English and Simplified Chinese), appearance (System, Light, and Dark), tab placement, folder table display, Escape handling, and default text context lines. **About** displays the app version, build number, repository, release, and issue links, and update controls.
+
+A manual update check queries `https://api.github.com/repos/willaaaaaaaaa/TandemDiff/releases/latest` and compares the published release tag against the running app version. Automatic update checking (`autoCheckForUpdates`) defaults to off so TandemDiff makes no background network requests unless you opt in. When enabled, the checker runs at launch and when the setting turns on, throttled to once every 24 hours with the last-check timestamp persisted in `UserDefaults` (`lastUpdateCheckAt`).
+
+The update checker validates release links to HTTPS URLs under `github.com/willaaaaaaaaa/TandemDiff/` with no custom port, embedded credentials, or path traversal, and falls back to the official GitHub Releases page when validation fails. When a newer release is available, **About** displays a release notes summary, a **Download Release…** link, and a one-click copy action for `brew upgrade --cask willaaaaaaaaa/tap/tandemdiff`. [Settings window](../../Sources/TandemDiff/SettingsWindowController.swift) · [About pane](../../Sources/TandemDiff/AboutPane.swift) · [Update checker](../../Sources/TandemDiff/UpdateChecker.swift)
+
 ## Code organization
 
-[TandemDiffCore](../../Sources/TandemDiffCore/) owns local access, scanning, text codecs and alignment, and file operations. It keeps those decisions independent of AppKit. [TandemDiff](../../Sources/TandemDiff/) owns session state and presentation. SwiftUI hosts the workspace, comparison controls, and folder table. Native AppKit text editors map visible rows and selections back to the editable buffers. The [visual style](visual-style.md) describes shared appearance and controls.
+[TandemDiffCore](../../Sources/TandemDiffCore/) owns local access, scanning, text codecs and alignment, and file operations. It keeps those decisions independent of AppKit. [TandemDiff](../../Sources/TandemDiff/) owns session state, preferences, update checks, and presentation, including `SettingsWindowController.swift`, `AboutPane.swift`, and `UpdateChecker.swift`. SwiftUI hosts the workspace, settings tabs, comparison controls, and folder table. Native AppKit text editors map visible rows and selections back to the editable buffers. The [visual style](visual-style.md) describes shared appearance and controls.
