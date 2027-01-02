@@ -99,8 +99,8 @@ final class UpdateCheckerTests: XCTestCase {
         let checker = UpdateChecker(userDefaults: nil)
         XCTAssertEqual(checker.currentVersion, AppMetadata.fallbackVersion)
         XCTAssertEqual(checker.currentBuild, AppMetadata.fallbackBuild)
-        XCTAssertEqual(checker.currentVersion, "0.2.0")
-        XCTAssertEqual(checker.currentBuild, "2")
+        XCTAssertEqual(checker.currentVersion, "0.2.1")
+        XCTAssertEqual(checker.currentBuild, "3")
     }
 
     @MainActor

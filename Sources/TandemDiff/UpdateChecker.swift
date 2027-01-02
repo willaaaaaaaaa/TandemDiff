@@ -3,8 +3,8 @@ import Observation
 
 enum AppMetadata {
     static let bundleIdentifier = "org.margindiff.app"
-    static let fallbackVersion = "0.2.0"
-    static let fallbackBuild = "2"
+    static let fallbackVersion = "0.2.1"
+    static let fallbackBuild = "3"
 }
 
 struct SemanticVersion: Comparable, Equatable, Sendable {
