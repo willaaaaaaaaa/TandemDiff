@@ -3,8 +3,8 @@ set -euo pipefail
 
 APP_NAME="TandemDiff"
 BUNDLE_ID="org.margindiff.app"
-APP_VERSION="0.2.0"
-APP_BUILD="2"
+APP_VERSION="0.2.1"
+APP_BUILD="3"
 MIN_MACOS="14.0"
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
@@ -38,8 +38,8 @@ Options:
   --debug                   Install and launch under lldb.
   --logs                    Install, launch, and stream TandemDiff unified logs.
   --zip                     Create dist/TandemDiff-<version>-<arch>-macos.zip and .sha256 after stapling.
-  --version <X.Y.Z>         Override CFBundleShortVersionString (default: 0.2.0).
-  --build-number <N>        Override CFBundleVersion (default: 2).
+  --version <X.Y.Z>         Override CFBundleShortVersionString (default: 0.2.1).
+  --build-number <N>        Override CFBundleVersion (default: 3).
   --sign-identity <id>      Code-signing identity: "-" (default, ad hoc), "auto" (select a single
                             unambiguous local Developer ID Application certificate, else "-"),
                             or an explicit identity name or 40-hex SHA-1 hash.

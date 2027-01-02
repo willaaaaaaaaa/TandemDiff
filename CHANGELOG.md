@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 (2027-01-02)
+
 ### Added
 
 - Developer ID Hardened Runtime code signing, Apple notarization (`xcrun notarytool` via keychain profile or App Store Connect API Key), ticket stapling (`xcrun stapler`), Gatekeeper verification (`spctl`), and `--zip` release archive + `.sha256` generation in `script/build_and_run.sh` (keeping default local builds ad hoc signed unless `--sign-identity` / `CODESIGN_IDENTITY` is set, including optional `auto` local Developer ID selection).
