@@ -2,61 +2,356 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer version for dry-run packaging (defaults to APP_VERSION in script/build_and_run.sh; does not publish a GitHub Release)'
+        required: false
+        type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  release:
-    permissions:
-      contents: write
+  build-macos:
+    name: Build, sign, and verify macOS Universal bundle
     runs-on: macos-15
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_tag_release: ${{ steps.meta.outputs.is_tag_release }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      notarized: ${{ steps.package.outputs.notarized }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run tests
-        run: swift test
-      - name: Build and verify the Universal app
-        run: |
-          ./script/build_and_run.sh --universal --build-only
-          app=dist/TandemDiff.app
-          bin="$app/Contents/MacOS/TandemDiff"
-          codesign --verify --strict --verbose=2 "$app"
-          for cpu in arm64 x86_64; do
-            lipo "$bin" -verify_arch "$cpu"
-            xcrun vtool -arch "$cpu" -show-build "$bin" | grep -q 'minos 14.0'
-          done
-          version="${GITHUB_REF_NAME#v}"
-          app_version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
-          test "$version" = "$app_version"
-      - name: Package the app and the release notes
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          asset="TandemDiff-$version-universal-macos.zip"
-          ditto -c -k --sequesterRsrc --keepParent dist/TandemDiff.app "$asset"
-          shasum -a 256 "$asset" > "$asset.sha256"
-          awk -v ver="$version" 'BEGIN{printing=0} /^## /{printing = (index($0, "## " ver " (") == 1)} printing' CHANGELOG.md > release-notes.md
-          test -s release-notes.md
-          printf '\nThe ZIP holds a Universal build (arm64 and x86_64) for macOS 14.0 or later, built from this tag and ad hoc signed. Apple has not notarized this build.\n' >> release-notes.md
-          printf '\n### First launch\n\n' >> release-notes.md
-          printf '1. Download the ZIP and its `.sha256` file from the [official TandemDiff GitHub Releases page](https://github.com/willaaaaaaaaa/TandemDiff/releases). Save both files in the same folder.\n' >> release-notes.md
-          printf '2. From that folder, run `shasum -a 256 -c` followed by the `.sha256` filename. If the command reports `OK`, unzip the archive and double-click `TandemDiff.app`.\n' >> release-notes.md
-          printf '3. If macOS blocks the app because it cannot verify the developer, continue only if you trust the download. Choose **System Settings → Privacy & Security → Open Anyway** if the option appears, then click **Open** to confirm.\n' >> release-notes.md
-          printf '\nIf macOS says the app is damaged, contains malware, or will damage your computer, stop. [Apple’s guide to safely opening apps](https://support.apple.com/en-us/102445)\n' >> release-notes.md
-      - name: Publish the GitHub Release
+
+      - name: Resolve and validate release version
+        id: meta
         env:
-          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          asset="TandemDiff-$version-universal-macos.zip"
-          release_draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
-          if [[ "$release_draft" == "false" ]]; then
-            echo "Published release $GITHUB_REF_NAME already exists; publish a new version tag instead of overwriting published assets." >&2
-            exit 1
-          elif [[ "$release_draft" == "true" ]]; then
-            echo "Draft release $GITHUB_REF_NAME already exists from an incomplete run; delete the draft release in GitHub and re-run this workflow." >&2
+          set -euo pipefail
+          script_version="$(awk -F'"' '/^APP_VERSION=/{print $2; exit}' script/build_and_run.sh)"
+          test -n "$script_version"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+            version="${tag#v}"
+            if [[ "$version" != "$script_version" ]]; then
+              echo "::error::Tag version ($version) does not match script/build_and_run.sh APP_VERSION ($script_version)."
+              exit 1
+            fi
+            is_tag_release="true"
+          else
+            version="${INPUT_VERSION:-$script_version}"
+            tag="v${version}"
+            is_tag_release="false"
+          fi
+
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid SemVer version: $version"
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --title "TandemDiff $version" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "is_tag_release=${is_tag_release}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify shell scripts and unit tests
+        run: |
+          bash -n script/build_and_run.sh script/render_homebrew_cask.sh
+          swift test
+
+      - name: Build, sign, and optionally notarize Universal TandemDiff.app
+        id: package
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          APPLE_DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          APPLE_NOTARY_API_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
+          APPLE_NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+
+          configured_count=0
+          for var in \
+            APPLE_DEVELOPER_ID_CERT_P12_BASE64 \
+            APPLE_DEVELOPER_ID_CERT_PASSWORD \
+            APPLE_CODESIGN_IDENTITY \
+            APPLE_NOTARY_API_KEY_P8_BASE64 \
+            APPLE_NOTARY_API_KEY_ID \
+            APPLE_NOTARY_API_ISSUER_ID; do
+            if [[ -n "${!var:-}" ]]; then
+              configured_count=$((configured_count + 1))
+            fi
+          done
+
+          if [[ "$configured_count" -gt 0 && "$configured_count" -lt 6 ]]; then
+            echo "::error::Partial Apple Developer ID / Notarization secrets detected ($configured_count/6). Set all 6 release secrets or leave all unset for Stage 1 ad hoc packaging."
+            exit 1
+          fi
+
+          if [[ "$configured_count" -eq 6 ]]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/tandemdiff-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+            CERT_P12_PATH="$RUNNER_TEMP/developer-id.p12"
+            NOTARY_P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+            umask 077
+            printf '%s' "$APPLE_DEVELOPER_ID_CERT_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$CERT_P12_PATH"
+            printf '%s' "$APPLE_NOTARY_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$NOTARY_P8_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security import "$CERT_P12_PATH" \
+              -k "$KEYCHAIN_PATH" \
+              -P "$APPLE_DEVELOPER_ID_CERT_PASSWORD" \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+            existing_keychains=()
+            while IFS= read -r kc; do
+              kc="${kc#"${kc%%[![:space:]]*}"}"
+              kc="${kc%\"}"
+              kc="${kc#\"}"
+              [[ -n "$kc" ]] && existing_keychains+=("$kc")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+            CODESIGN_IDENTITY="$APPLE_CODESIGN_IDENTITY" \
+            CODESIGN_KEYCHAIN="$KEYCHAIN_PATH" \
+            NOTARY_API_KEY_PATH="$NOTARY_P8_PATH" \
+            NOTARY_API_KEY_ID="$APPLE_NOTARY_API_KEY_ID" \
+            NOTARY_API_ISSUER_ID="$APPLE_NOTARY_API_ISSUER_ID" \
+              ./script/build_and_run.sh --universal --build-only --zip --require-notarization --version "$VERSION"
+
+            notarized="true"
+          else
+            echo "::notice::Apple Developer ID secrets are not configured; running Stage 1 ad hoc Universal packaging."
+            ./script/build_and_run.sh --universal --build-only --zip --version "$VERSION"
+            notarized="false"
+          fi
+
+          app="dist/TandemDiff.app"
+          app_version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+          if [[ "$VERSION" != "$app_version" ]]; then
+            echo "::error::Version ($VERSION) does not match Info.plist CFBundleShortVersionString ($app_version)."
+            exit 1
+          fi
+
+          asset="dist/TandemDiff-${VERSION}-universal-macos.zip"
+          sha256="$(awk '{print $1}' "${asset}.sha256")"
+          if [[ ! "$sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Unexpected SHA-256 digest in ${asset}.sha256: $sha256"
+            exit 1
+          fi
+
+          {
+            echo "sha256=${sha256}"
+            echo "notarized=${notarized}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary signing keychain and credentials
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/tandemdiff-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/tandemdiff-signing.keychain-db" || true
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-universal
+          path: |
+            dist/TandemDiff-${{ steps.meta.outputs.version }}-universal-macos.zip
+            dist/TandemDiff-${{ steps.meta.outputs.version }}-universal-macos.zip.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-macos
+    if: needs.build-macos.outputs.is_tag_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-universal
+          path: dist/artifacts
+
+      - name: Verify checksum and render Homebrew Cask
+        env:
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          SHA256: ${{ needs.build-macos.outputs.sha256 }}
+          NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          asset="TandemDiff-${VERSION}-universal-macos.zip"
+          (
+            cd dist/artifacts
+            sha256sum -c "${asset}.sha256"
+          )
+
+          repo_name="${REPO_SLUG#*/}"
+          cask_args=(
+            --version "$VERSION"
+            --sha256 "$SHA256"
+            --owner "$REPO_OWNER"
+            --repo "$repo_name"
+            --output dist/homebrew/Casks/tandemdiff.rb
+          )
+          if [[ "$NOTARIZED" == "true" ]]; then
+            cask_args+=(--notarized)
+          fi
+
+          ./script/render_homebrew_cask.sh "${cask_args[@]}"
+          ruby -c dist/homebrew/Casks/tandemdiff.rb
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-tap-rendered
+          path: dist/homebrew
+          if-no-files-found: error
+
+      - name: Publish immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.build-macos.outputs.tag }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          asset="TandemDiff-${VERSION}-universal-macos.zip"
+          release_draft="$(gh release view "$TAG_NAME" --repo "$REPO_SLUG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [[ "$release_draft" == "false" ]]; then
+            echo "::error::Published release $TAG_NAME already exists; publish a new version tag instead of overwriting published assets."
+            exit 1
+          elif [[ "$release_draft" == "true" ]]; then
+            echo "::error::Draft release $TAG_NAME already exists from an incomplete run; delete the draft release in GitHub and re-run this workflow."
+            exit 1
+          fi
+
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="$VERSION" '
+            BEGIN { printing = 0 }
+            /^## / { printing = (index($0, "## " ver " (") == 1) }
+            printing { print }
+          ' CHANGELOG.md > "$notes_file"
+          test -s "$notes_file"
+
+          if [[ "$NOTARIZED" == "true" ]]; then
+            {
+              printf '\nThe ZIP archive contains a Universal binary (`arm64` and `x86_64`) for macOS 14.0 or later, built from `%s`, Developer ID signed with Hardened Runtime, notarized, and stapled by Apple.\n' "$TAG_NAME"
+              printf '\n### Install / Upgrade\n\n'
+              printf '```sh\nbrew install --cask %s/tap/tandemdiff\nbrew upgrade --cask %s/tap/tandemdiff\n```\n' "$REPO_OWNER" "$REPO_OWNER"
+              printf '\n### Verify checksum\n\n'
+              printf '```sh\nshasum -a 256 -c %s.sha256\n```\n' "$asset"
+            } >> "$notes_file"
+          else
+            {
+              printf '\nThe ZIP archive contains a Universal binary (`arm64` and `x86_64`) for macOS 14.0 or later, built from `%s` and ad hoc signed. Apple has not notarized this build.\n' "$TAG_NAME"
+              printf '\n### First launch\n\n'
+              printf '1. Download `%s` and `%s.sha256` from the [official TandemDiff GitHub Releases page](https://github.com/%s/releases) into the same folder.\n' "$asset" "$asset" "$REPO_SLUG"
+              printf '2. From that folder, run `shasum -a 256 -c %s.sha256`. If the command reports `OK`, unzip the archive, move `TandemDiff.app` to `/Applications`, and open it.\n' "$asset"
+              printf '3. If macOS blocks the app because it cannot verify the developer, continue only if you trust the download. Choose **System Settings → Privacy & Security → Open Anyway** if the option appears, then click **Open** to confirm.\n'
+              printf '\nIf macOS says the app is damaged, contains malware, or will damage your computer, stop. [Apple’s guide to safely opening apps](https://support.apple.com/en-us/102445)\n'
+            } >> "$notes_file"
+          fi
+
+          gh release create "$TAG_NAME" \
+            "dist/artifacts/${asset}" \
+            "dist/artifacts/${asset}.sha256" \
+            --title "TandemDiff ${VERSION}" \
+            --notes-file "$notes_file" \
+            --repo "$REPO_SLUG" \
+            --verify-tag
+
+  update-homebrew-tap:
+    name: Update Homebrew Tap
+    needs: [build-macos, publish-release]
+    if: needs.build-macos.outputs.is_tag_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check Homebrew Tap token availability
+        id: tap_auth
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          if [[ -n "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::HOMEBREW_TAP_TOKEN secret not configured in the release environment; skipping automated ${REPO_OWNER}/homebrew-tap update (rendered Cask is available in the homebrew-tap-rendered artifact)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.tap_auth.outputs.enabled == 'true'
+        with:
+          name: homebrew-tap-rendered
+          path: rendered-homebrew
+
+      - name: Push updated Casks/tandemdiff.rb
+        if: steps.tap_auth.outputs.enabled == 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          RELEASE_VERSION: ${{ needs.build-macos.outputs.version }}
+        run: |
+          set -euo pipefail
+          tap_repo="${REPO_OWNER}/homebrew-tap"
+          tap_dir="$(mktemp -d "${TMPDIR:-/tmp}/tandemdiff-homebrew-tap.XXXXXX")"
+          trap 'rm -rf "$tap_dir"' EXIT
+
+          export GIT_TERMINAL_PROMPT=0
+          git_auth_args=(
+            -c credential.helper=
+            -c 'credential.https://github.com.helper=!f() { test "$1" = get || exit 0; printf "username=x-access-token\npassword=%s\n" "$HOMEBREW_TAP_TOKEN"; }; f'
+          )
+
+          git "${git_auth_args[@]}" clone --depth 1 --branch main "https://github.com/${tap_repo}.git" "$tap_dir"
+
+          mkdir -p "$tap_dir/Casks"
+          cp rendered-homebrew/Casks/tandemdiff.rb "$tap_dir/Casks/tandemdiff.rb"
+          ruby -c "$tap_dir/Casks/tandemdiff.rb"
+
+          git -C "$tap_dir" add -- Casks/tandemdiff.rb
+          if git -C "$tap_dir" diff --cached --quiet -- Casks/tandemdiff.rb; then
+            echo "Casks/tandemdiff.rb is already up to date for ${RELEASE_VERSION}; nothing to push."
+            exit 0
+          fi
+
+          git -C "$tap_dir" config user.name "github-actions[bot]"
+          git -C "$tap_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tap_dir" commit -m "chore(cask): update tandemdiff to ${RELEASE_VERSION}"
+          git -C "$tap_dir" "${git_auth_args[@]}" push origin HEAD:main

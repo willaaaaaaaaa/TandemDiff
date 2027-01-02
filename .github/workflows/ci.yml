@@ -12,17 +12,27 @@ jobs:
       matrix:
         runner: [macos-15, macos-26-intel]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify shell scripts and Homebrew Cask renderer
+        run: |
+          bash -n script/build_and_run.sh script/render_homebrew_cask.sh
+          ./script/render_homebrew_cask.sh --version 0.0.0 --sha256 0000000000000000000000000000000000000000000000000000000000000000 | ruby -c
+          ./script/render_homebrew_cask.sh --version 0.0.0 --sha256 0000000000000000000000000000000000000000000000000000000000000000 --notarized | ruby -c
       - name: Test
         run: swift test
       - name: Build and verify the Universal app
         if: matrix.runner == 'macos-15'
         run: |
           ./script/build_and_run.sh --universal --build-only
-          codesign --verify --strict --verbose=2 dist/TandemDiff.app
+          app=dist/TandemDiff.app
+          bin="$app/Contents/MacOS/TandemDiff"
+          codesign --verify --strict --deep --verbose=2 "$app"
           for cpu in arm64 x86_64; do
-            lipo dist/TandemDiff.app/Contents/MacOS/TandemDiff -verify_arch "$cpu"
+            lipo "$bin" -verify_arch "$cpu"
+            vtool_out="$(xcrun vtool -arch "$cpu" -show-build "$bin")"
+            grep -q 'minos 14.0' <<< "$vtool_out"
           done

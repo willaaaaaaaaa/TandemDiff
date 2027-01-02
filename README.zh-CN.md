@@ -39,7 +39,7 @@ brew install --cask willaaaaaaaaa/tap/tandemdiff
 brew upgrade --cask willaaaaaaaaa/tap/tandemdiff
 ```
 
-在 Homebrew 7 及更高版本上，如果 Homebrew 提示确认第三方 Tap 信任，请先执行一次 `brew trust --cask willaaaaaaaaa/tap/tandemdiff`。Cask 会从 GitHub Releases 下载 Universal 通用压缩包并校验其 SHA-256 摘要。维护者使用 `./script/render_homebrew_cask.sh` 生成更新，完整流程及进入官方 `Homebrew/homebrew-cask` 的要求见[兼容性与分发说明](docs/design/compatibility.md#homebrew-cask-distribution)。
+在 Homebrew 7 及更高版本上，如果 Homebrew 提示确认第三方 Tap 信任，请先执行一次 `brew trust --cask willaaaaaaaaa/tap/tandemdiff`。Cask 会从 GitHub Releases 下载 Universal 通用压缩包并校验其 SHA-256 摘要。打 tag 发布时会通过 `.github/workflows/release.yml` 自动渲染并按配置同步 `Casks/tandemdiff.rb`（也可手动运行 `./script/render_homebrew_cask.sh`），完整流程及进入官方 `Homebrew/homebrew-cask` 的要求见[兼容性与分发说明](docs/design/compatibility.md#homebrew-cask-distribution)。
 
 ### 从 GitHub Releases 下载
 
@@ -54,7 +54,7 @@ shasum -a 256 -c TandemDiff-<version>-universal-macos.zip.sha256
 
 3. 确认命令输出 `OK` 后解压压缩包，将 `TandemDiff.app` 移入 `/Applications` 并打开。
 
-> **首次启动说明（ad hoc 签名版本）。** 当前发布包采用 ad hoc 签名，未经 Apple 公证。若首次启动时 macOS 提示无法验证开发者，请前往**系统设置 → 隐私与安全性**，点击**仍要打开**并确认**打开**。若系统提示应用已损坏、包含恶意软件或将损坏你的电脑，请立即停止且不要打开。参考 [Apple 安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+> **首次启动说明。** 经 Developer ID 签名并由 Apple 公证的正式版本可直接打开，不再弹出 Gatekeeper 开发者警告。对于较早期的 ad hoc 签名版本（如 `v0.2.0`）或本地未公证构建，若首次启动时 macOS 提示无法验证开发者，请前往**系统设置 → 隐私与安全性**，点击**仍要打开**并确认**打开**。若系统提示应用已损坏、包含恶意软件或将损坏你的电脑，请立即停止且不要打开。参考 [Apple 安全打开应用指南](https://support.apple.com/zh-cn/102445)。
 
 ### 从源码构建
 
@@ -73,7 +73,7 @@ swift test
 ./script/build_and_run.sh --universal --build-only
 ```
 
-执行 `./script/build_and_run.sh --help` 可在不触发构建的情况下查看全部构建与运行选项。
+执行 `./script/build_and_run.sh --help` 可在不触发构建的情况下查看全部构建、签名、公证、打包（`--zip`）与运行选项；本地 Developer ID 签名与公证命令见[兼容性与分发说明](docs/design/compatibility.md#verify-a-build)。
 
 ## 核心特性
 

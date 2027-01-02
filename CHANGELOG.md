@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- Developer ID Hardened Runtime code signing, Apple notarization (`xcrun notarytool` via keychain profile or App Store Connect API Key), ticket stapling (`xcrun stapler`), Gatekeeper verification (`spctl`), and `--zip` release archive + `.sha256` generation in `script/build_and_run.sh` (keeping default local builds ad hoc signed unless `--sign-identity` / `CODESIGN_IDENTITY` is set, including optional `auto` local Developer ID selection).
+- Least-privilege three-job Release workflow (`.github/workflows/release.yml`) supporting `workflow_dispatch` dry-run packaging, fail-closed `release` environment signing/notarization secrets with Stage 1 ad hoc fallback when unset, notarization-aware release notes and Homebrew Cask rendering, and optional automated `homebrew-tap` updates via `HOMEBREW_TAP_TOKEN`.
+
 ## 0.2.0 (2026-12-21)
 
 ### Added

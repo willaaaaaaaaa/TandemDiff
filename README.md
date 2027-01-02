@@ -39,7 +39,7 @@ brew install --cask willaaaaaaaaa/tap/tandemdiff
 brew upgrade --cask willaaaaaaaaa/tap/tandemdiff
 ```
 
-On Homebrew 7 or later, trust the third-party tap cask once with `brew trust --cask willaaaaaaaaa/tap/tandemdiff` if Homebrew prompts for explicit trust. The Cask downloads the Universal binary ZIP from GitHub Releases and verifies its SHA-256 digest. Maintainers render updates with `./script/render_homebrew_cask.sh`. See [compatibility and distribution](docs/design/compatibility.md#homebrew-cask-distribution) for tap maintenance and official `Homebrew/homebrew-cask` requirements.
+On Homebrew 7 or later, trust the third-party tap cask once with `brew trust --cask willaaaaaaaaa/tap/tandemdiff` if Homebrew prompts for explicit trust. The Cask downloads the Universal binary ZIP from GitHub Releases and verifies its SHA-256 digest. Tagged releases render and optionally sync `Casks/tandemdiff.rb` automatically through `.github/workflows/release.yml` (or manually via `./script/render_homebrew_cask.sh`). See [compatibility and distribution](docs/design/compatibility.md#homebrew-cask-distribution) for tap maintenance and official `Homebrew/homebrew-cask` requirements.
 
 ### Download from GitHub Releases
 
@@ -54,7 +54,7 @@ shasum -a 256 -c TandemDiff-<version>-universal-macos.zip.sha256
 
 3. After `shasum` prints `OK`, unzip the archive, move `TandemDiff.app` to `/Applications`, and open it.
 
-> **First launch (ad hoc signed releases).** Release builds are ad hoc signed and not notarized by Apple. If macOS blocks the first launch because it cannot verify the developer, open **System Settings → Privacy & Security**, click **Open Anyway**, and confirm **Open**. If macOS says the app is damaged, contains malware, or will damage your computer, stop and do not open it. See [Apple's guide to safely opening apps](https://support.apple.com/en-us/102445).
+> **First launch.** Developer ID signed and Apple-notarized releases open directly without Gatekeeper developer warnings. For earlier ad hoc signed releases (such as `v0.2.0`) or unnotarized local builds, if macOS blocks the first launch because it cannot verify the developer, open **System Settings → Privacy & Security**, click **Open Anyway**, and confirm **Open**. If macOS says the app is damaged, contains malware, or will damage your computer, stop and do not open it. See [Apple's guide to safely opening apps](https://support.apple.com/en-us/102445).
 
 ### Build from source
 
@@ -73,7 +73,7 @@ swift test
 ./script/build_and_run.sh --universal --build-only
 ```
 
-Run `./script/build_and_run.sh --help` to list all build and run options without building.
+Run `./script/build_and_run.sh --help` to list all build, signing, notarization, archive (`--zip`), and run options without building. See [compatibility and distribution](docs/design/compatibility.md#verify-a-build) for local Developer ID signing and notarization commands.
 
 ## Features
 
